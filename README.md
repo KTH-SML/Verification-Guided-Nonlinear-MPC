@@ -29,7 +29,7 @@ generated with [acados](https://github.com/acados/acados).
 | `config.py` | All parameters: scenario, HJ grid and schedule, cropping, MPC weights and limits |
 | `verifier.py` | Online HJ reachability: long- and short-horizon sets, schedule, spatial/time cropping |
 | `controller.py` | Nonlinear MPC (acados) with the HJ safety constraint |
-| `obstacles.py` | Static and moving obstacles (shared by the verifier and the animation) |
+| `obstacles.py` | Static and moving obstacles, and the vehicle footprint (shared by the verifier and the animation) |
 | `animation.py` | Closed-loop animation, timeline plot, and run data saved for the figures |
 | `urban_scene.py` | Top-view drawing of the urban road scenario |
 | `log.py` | Console logging shared by all processes |
@@ -139,13 +139,18 @@ files. Without it, they still save an interactive HTML file.
 ```bash
 python3 runtime.py                       # urban road scenario (default)
 SCENARIO=corridor python3 runtime.py     # small-scale corridor scenario
+SCENARIO=roundabout python3 runtime.py   # roundabout scenario
 ```
 
-Two scenarios are defined in `config.py`:
+Three scenarios are defined in `config.py`:
 
 - `urban_road`: a full-size car on a 120 m two-lane road. Static blockages force lane
   changes, and road users cross the road: two cars, a pedestrian and a tram.
 - `corridor`: a 1:10 scale vehicle in a corridor with a slalom of blocks and one moving box.
+- `roundabout`: the same car enters a single-lane roundabout from the west and leaves it to
+  the east. Another car, already driving around the roundabout, passes in front of the
+  entry and then leaves at the south exit, so the car has to yield before entering. A
+  one-way rule forbids driving clockwise in the ring. The long-horizon window covers the whole roundabout and does not move.
 
 The main options are in `config.py`. Among them:
 

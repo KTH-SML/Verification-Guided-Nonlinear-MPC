@@ -32,7 +32,7 @@ from plot_long_phi import OUT_DIR, box_edges, box_mesh, load_or_compute  # sets 
 from pyspect import *  # noqa: F403
 
 import config
-from obstacles import crossing_events
+from obstacles import crossing_events, is_rect
 from verifier import Verifier
 
 
@@ -175,7 +175,7 @@ def main():
 
     # static obstacles (physical footprint, clipped to the window), extruded over the window
     first = True
-    for (ox, oy, ow, oh) in config.OBSTACLES:
+    for (ox, oy, ow, oh) in filter(is_rect, config.OBSTACLES):   # rectangles only
         bx0, bx1 = max(ox, wx0), min(ox + ow, wx1)
         by0, by1 = max(oy, wy0), min(oy + oh, wy1)
         if bx0 >= bx1 or by0 >= by1:

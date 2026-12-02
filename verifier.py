@@ -17,7 +17,8 @@ from pyspect.systems.hj_reachability.bicycle4d import Bicycle4D
 
 import jax
 
-from obstacles import crossing_events, footprint_extents
+from obstacles import (crossing_events, footprint_extents, is_rect, follows_path, path_interval,
+                       path_disks, disk_value, rect_outside_disk_value)
 from log import log, rule
 
 
@@ -118,6 +119,9 @@ class Verifier:
         self.LONG_UPDATE = cfg['verifier']['long_update']
         self.LONG_TARGET_DEPTH = cfg['verifier']['long_target_depth']
         self.LONG_TARGET_Y = cfg['verifier'].get('long_target_y')   # (y_lo, y_hi) or None
+        # Reuse the previous long-horizon solution when the window has not moved (see solve_long)
+        self.LONG_REUSE = cfg['verifier'].get('long_reuse', False)
+        self._long_cache = None
         self.window = None
         self.long_version = -1
         self.long_t0 = None
@@ -463,17 +467,24 @@ class Verifier:
         # short-horizon set (v0, and v1 if LONG_LEAD >= LONG_UPDATE) are computed at time 0
         sim_start = float(self.registry.get('time', 0.0))
         window = self.place_window(state)
-        self._move_window(self.impl_long, window)
+        reused = self.LONG_REUSE and self._long_cache is not None and self._long_cache[0] == window
+        if reused:
+            # Same window: the long-horizon problem (static obstacles, target, horizon) is the
+            # same as the previous one, and so is its solution (only its start time t_g differs)
+            _, env, out1, ttr = self._long_cache
+        else:
+            self._move_window(self.impl_long, window)
 
-        env = self.build_env(window)
-        task_long = UNTIL(env['safe_region'], env['target_loc'])
-        out1 = np.asarray(TLT.construct(task_long).realize(self.impl_long))
+            env = self.build_env(window)
+            task_long = UNTIL(env['safe_region'], env['target_loc'])
+            out1 = np.asarray(TLT.construct(task_long).realize(self.impl_long))
 
-        # Progress map for the MPC cost: minimum time to reach the current target
-        # from every state of the window (static obstacles only), minimised over
-        # yaw and vel, i.e. it only depends on the position (x, y).
-        ttr = self.time_to_reach(out1)
-        ttr = ttr.min(axis=(2, 3), keepdims=True) * np.ones_like(ttr)
+            # Progress map for the MPC cost: minimum time to reach the current target
+            # from every state of the window (static obstacles only), minimised over
+            # yaw and vel, i.e. it only depends on the position (x, y).
+            ttr = self.time_to_reach(out1)
+            ttr = ttr.min(axis=(2, 3), keepdims=True) * np.ones_like(ttr)
+            self._long_cache = (window, env, out1, ttr)
         # One key per version, so the map is always read with its own window. The controller
         # uses the version its short-horizon set was derived from, which may lag one or two behind.
         # Yaw is periodic on the hj grid (N nodes at -pi + k*2pi/N, +pi excluded), so
@@ -494,6 +505,7 @@ class Verifier:
         sim_end = float(self.registry.get('time', 0.0))
         self.long_timeline.append(dict(
             info,
+            reused=reused,
             xy_path=xy_path,
             target=env['target_rect'],
             target_is_goal=env['target_is_goal'],
@@ -509,7 +521,7 @@ class Verifier:
         log(f"Long v{version}",
             f"window [{t_g:5.2f}, {t_g + self.HORIZON:5.2f}] s, x [{x_lo:5.2f}, {x_hi:5.2f}], "
             f"y [{y_lo:5.2f}, {y_hi:5.2f}] -> {'GOAL' if env['target_is_goal'] else 'band'}, "
-            f"solved in {compute_end - compute_start:4.2f} s, "
+            f"{'same window: previous solution reused' if reused else 'solved'} in {compute_end - compute_start:4.2f} s, "
             f"time-to-reach from vehicle {ttr[self.state_indices(state, coords)]:4.2f} s", sim_end)
 
         return dict(version=version, t0=float(t_g), window=window, env=env, out1=out1)
@@ -1020,7 +1032,7 @@ class Verifier:
         mx = veh.get('length', 0.0)
         my = 0.5 * veh.get('width', 0.0)
         cuts = sorted((max(oy - my, band_y[0]), min(oy + oh + my, band_y[1]))
-                      for (ox, oy, ow, oh) in self.OBSTACLES
+                      for (ox, oy, ow, oh) in filter(is_rect, self.OBSTACLES)
                       if ox - mx < band_x[1] and band_x[0] < ox + ow + mx)
         free, y = 0.0, band_y[0]
         for lo, hi in cuts:
@@ -1058,19 +1070,55 @@ class Verifier:
 
     def _static_obstacles_value(self, impl, bx, by):
         """Implicit function of the union of the static obstacles inflated by the vehicle
-        body (per yaw node), clipped to the box bx x by. Shape (1, nx, ny, nyaw, 1)."""
+        body (per yaw node), clipped to the box bx x by. Shape (1, nx, ny, nyaw, 1).
+        Obstacle shapes: see obstacles.py."""
         x, y = np.asarray(impl.axis_vec('x')), np.asarray(impl.axis_vec('y'))
+        yaw = np.asarray(impl.axis_vec('yaw'))
+        half = float(impl.axis_step('yaw')) / 2
         fx_min, fx_max, fy_min, fy_max = self._footprint(impl)
-        value = np.inf
-        for (ox, oy, ow, oh) in self.OBSTACLES:
+
+        def rect_value(ox, oy, ow, oh):
             x_lo = np.maximum(ox - fx_max, bx[0])
             x_hi = np.minimum(ox + ow - fx_min, bx[1])
             y_lo = np.maximum(oy - fy_max, by[0])
             y_hi = np.minimum(oy + oh - fy_min, by[1])
             if not np.any((x_lo < x_hi) & (y_lo < y_hi)):
-                continue   # does not reach the window for any heading
-            value = np.minimum(value, reduce(np.maximum, [x_lo - x, x - x_hi, y_lo - y, y - y_hi]))
+                return None   # does not reach the window for any heading
+            return reduce(np.maximum, [x_lo - x, x - x_hi, y_lo - y, y - y_hi])
+
+        value = np.inf
+        for obs in self.OBSTACLES:
+            if is_rect(obs):
+                v = rect_value(*obs)
+            elif obs['shape'] == 'disk':
+                v = disk_value(self.VEHICLE, x, y, yaw, half, *obs['center'], obs['radius'])
+            elif obs['shape'] == 'outside_disk':
+                v = rect_outside_disk_value(self.VEHICLE, x, y, yaw, half, obs['rect'],
+                                            *obs['center'], obs['radius'])
+            elif obs['shape'] == 'one_way_ring':
+                v = self._one_way_ring_value(x, y, yaw, half, obs)
+            else:
+                raise ValueError(f"Unknown static obstacle shape '{obs['shape']}'")
+            if v is not None:
+                value = np.minimum(value, v)
         return value
+
+    @staticmethod
+    def _one_way_ring_value(x, y, yaw, half, rule):
+        """
+        Traffic rule of a roundabout as an obstacle in (x, y, yaw): rear axle in the ring
+        r_in <= r <= r_out and heading more than max_dev away from the counter-clockwise
+        tangent for some heading of the yaw node (yaw +- half). The angular part is
+        scaled by the mid radius of the ring, so the value is roughly in metres.
+        """
+        cx, cy = rule['center']
+        r_in, r_out = rule['r_in'], rule['r_out']
+        dx, dy = x - cx, y - cy
+        r = np.hypot(dx, dy)
+        tangent = np.arctan2(dy, dx) + np.pi / 2
+        dev = np.abs((yaw - tangent + np.pi) % (2 * np.pi) - np.pi)
+        wrong_way = (rule['max_dev'] - dev - half) * (r_in + r_out) / 2
+        return reduce(np.maximum, [r_in - r, r - r_out, wrong_way])
 
     def build_moving_object_short(self, t_start: float, duration: float):
         """
@@ -1078,16 +1126,55 @@ class Verifier:
         (time 0 of the window = t_start), inflated by the vehicle body per yaw node.
         Only the crossings that overlap the window are included.
         """
-        events = []
+        events, followers = [], []
         for p in self.DYN_OBS:
+            if follows_path(p):
+                t_in, t_out = path_interval(p)
+                if t_in <= t_start + duration and t_out >= t_start:
+                    followers.append(p)
+                continue
             for i, v, y_lo0, y_hi0, t_enter, t_exit in crossing_events(p):
                 if t_exit < t_start or t_enter > t_start + duration:
                     continue
                 events.append((p, v, y_lo0, y_hi0, t_enter - t_start))
-        if not events:
+        if not events and not followers:
             return EMPTY
         window = self.window
-        return ImplicitSet(lambda impl: self._moving_obstacles_value(impl, events, window))
+
+        def value(impl):
+            v = np.inf
+            if events:
+                v = self._moving_obstacles_value(impl, events, window)
+            if followers:
+                v = np.minimum(v, self._path_obstacles_value(impl, followers, t_start))
+            return v
+        return ImplicitSet(value)
+
+    def _path_obstacles_value(self, impl, followers, t_start):
+        """
+        Implicit function of the road users that follow a path, in (t, x, y, yaw): at each
+        time node, the disks covering their body (obstacles.path_disks) inflated by the
+        vehicle body per yaw node. The disk radius is enlarged by the distance the road
+        user covers in half a time step, since the obstacle is only sampled at the nodes.
+        Shape (nt, nx, ny, nyaw, 1).
+        """
+        t = np.asarray(impl.axis_vec('t')).ravel()
+        x, y = np.asarray(impl.axis_vec('x'))[0], np.asarray(impl.axis_vec('y'))[0]
+        yaw = np.asarray(impl.axis_vec('yaw'))[0]
+        half = float(impl.axis_step('yaw')) / 2
+        slices = []
+        for t_k in t:
+            v = np.full(np.broadcast_shapes(x.shape, y.shape, yaw.shape), np.inf)
+            for p in followers:
+                disks = path_disks(p, t_start + float(t_k))
+                if disks is None:
+                    continue
+                centres, r = disks
+                r += p['speed'] * self.TIMESTEP / 2
+                for cx, cy in centres:
+                    v = np.minimum(v, disk_value(self.VEHICLE, x, y, yaw, half, cx, cy, r))
+            slices.append(v)
+        return np.stack(slices)
 
     def _moving_obstacles_value(self, impl, events, window):
         """

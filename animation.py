@@ -10,7 +10,7 @@ import shutil
 from tqdm import tqdm
 
 from controller import Controller
-from obstacles import obstacle_rects
+from obstacles import obstacle_polygons, static_polygon
 from log import log
 
 class Animation:
@@ -46,10 +46,10 @@ class Animation:
     def _draw_obstacles(ax, obstacles=None):
         if obstacles is None:
             obstacles = []
-        for ox, oy, ow, oh in obstacles:
+        for poly in filter(lambda p: p is not None, map(static_polygon, obstacles)):
             ax.add_patch(
-                plt.Rectangle(
-                    (ox, oy), ow, oh,
+                plt.Polygon(
+                    poly,
                     edgecolor="black",
                     facecolor="gray",
                     alpha=0.4,
@@ -111,7 +111,7 @@ class Animation:
         save_name : str or None
             If given, save frames + GIF with this name
         obstacles : list or None
-            List of rectangles (ox, oy, ow, oh)
+            Static obstacles (rectangles (ox, oy, ow, oh) or shapes, see obstacles.py)
         interval_ms : int
             Animation frame interval in ms
         long_timeline : list or None
@@ -202,10 +202,10 @@ class Animation:
         # Helper: draw obstacle rectangles
         # ------------------------------------------------------------------
         def _draw_obstacles_zoom(ax):
-            for ox, oy, ow, oh in obstacles:
+            for poly in filter(lambda p: p is not None, map(static_polygon, obstacles)):
                 ax.add_patch(
-                    plt.Rectangle(
-                        (ox, oy), ow, oh,
+                    plt.Polygon(
+                        poly,
                         linewidth=1.5,
                         edgecolor="white",
                         facecolor="gray",
@@ -220,10 +220,10 @@ class Animation:
         def _draw_dynamic_obstacle(ax, t):
             first = True
             for dyn in self.DYN_OBS:
-                for ox, oy, ow, oh in obstacle_rects(t, dyn):
+                for poly in obstacle_polygons(t, dyn):
                     ax.add_patch(
-                        plt.Rectangle(
-                            (ox, oy), ow, oh,
+                        plt.Polygon(
+                            poly,
                             linewidth=1.5,
                             edgecolor="white",
                             facecolor="crimson",

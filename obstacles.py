@@ -27,7 +27,11 @@ def crossing_events(dyn_obs):
     Yields
     ------
     (i, v, y_lo0, y_hi0, t_enter, t_exit) : (int, float, float, float, float, float)
+
+    Road users that follow a path (see follows_path) have no crossings: nothing is yielded.
     """
+    if follows_path(dyn_obs):
+        return
     y_bot, y_top = dyn_obs['between_y']
     length = dyn_obs['length']
     speed = dyn_obs['speed']
@@ -49,8 +53,11 @@ def crossing_events(dyn_obs):
 def obstacle_rects(t, dyn_obs):
     """
     Rectangles (x_min, y_min, width, height) occupied by one moving obstacle
-    at simulation time t, clipped to its band between_y.
+    at simulation time t, clipped to its band between_y (crossing road users only:
+    see obstacle_polygons for every kind).
     """
+    if follows_path(dyn_obs):
+        return []
     y_bot, y_top = dyn_obs['between_y']
     rects = []
     for i, v, y_lo0, y_hi0, t_enter, t_exit in crossing_events(dyn_obs):
@@ -63,6 +70,229 @@ def obstacle_rects(t, dyn_obs):
         ox = dyn_obs['center_x'] - dyn_obs['width'] / 2
         rects.append((ox, y_lo, dyn_obs['width'], y_hi - y_lo))
     return rects
+
+
+def obstacle_polygons(t, dyn_obs):
+    """Polygons (arrays (n, 2)) occupied by one moving obstacle at simulation time t
+    (any kind of road user), for drawing."""
+    if not follows_path(dyn_obs):
+        return [np.array([(ox, oy), (ox + ow, oy), (ox + ow, oy + oh), (ox, oy + oh)])
+                for ox, oy, ow, oh in obstacle_rects(t, dyn_obs)]
+    pose = path_pose(dyn_obs, t)
+    if pose is None:
+        return []
+    x, y, yaw = pose
+    l, w = dyn_obs['length'] / 2, dyn_obs['width'] / 2
+    body = np.array([[-l, -w], [l, -w], [l, w], [-l, w]])
+    c, s = np.cos(yaw), np.sin(yaw)
+    return [body @ np.array([[c, s], [-s, c]]) + np.array([x, y])]
+
+
+# ------------------------------------------------------------------
+# Road users that follow a path (e.g. a car driving around a roundabout)
+#   path    : list of (x, y) points of the centre of the body, closely spaced
+#   speed   : m/s, constant along the path
+#   t_start : simulation time at which the body centre is at path[0]
+# Outside [t_start, t_start + path length / speed] the road user is not on the map.
+# Its body (length x width rectangle, aligned with the path) is covered by N_COVER
+# disks for the reachability problem (see path_disks).
+# ------------------------------------------------------------------
+
+N_COVER = 3
+
+
+def follows_path(dyn_obs):
+    return 'path' in dyn_obs
+
+
+def _path_arrays(dyn_obs):
+    """Arc length, x, y and unwrapped heading of the path points."""
+    p = np.asarray(dyn_obs['path'], float)
+    d = np.diff(p, axis=0)
+    s = np.r_[0.0, np.cumsum(np.hypot(d[:, 0], d[:, 1]))]
+    yaw = np.unwrap(np.arctan2(d[:, 1], d[:, 0]))
+    yaw = np.r_[yaw, yaw[-1]]
+    return s, p[:, 0], p[:, 1], yaw
+
+
+def path_interval(dyn_obs):
+    """(t_in, t_out): simulation times at which the road user is on its path."""
+    s = _path_arrays(dyn_obs)[0]
+    t0 = dyn_obs.get('t_start', 0.0)
+    return t0, t0 + s[-1] / dyn_obs['speed']
+
+
+def path_pose(dyn_obs, t):
+    """(x, y, yaw) of the body centre at simulation time t, or None when it is not on its path."""
+    s, x, y, yaw = _path_arrays(dyn_obs)
+    st = dyn_obs['speed'] * (t - dyn_obs.get('t_start', 0.0))
+    if not 0.0 <= st <= s[-1]:
+        return None
+    return float(np.interp(st, s, x)), float(np.interp(st, s, y)), float(np.interp(st, s, yaw))
+
+
+def path_disks(dyn_obs, t):
+    """
+    Disks covering the body at simulation time t: centres (N_COVER, 2) along its axis
+    and their common radius, or None when it is not on its path. The body is split into
+    N_COVER equal pieces along its length; each disk is circumscribed to one piece.
+    """
+    pose = path_pose(dyn_obs, t)
+    if pose is None:
+        return None
+    x, y, yaw = pose
+    l, w = dyn_obs['length'], dyn_obs['width']
+    offsets = (np.arange(N_COVER) - (N_COVER - 1) / 2) * l / N_COVER
+    centres = np.column_stack([x + offsets * np.cos(yaw), y + offsets * np.sin(yaw)])
+    return centres, float(np.hypot(l / (2 * N_COVER), w / 2))
+
+
+def roundabout_path(center, r_lane, theta0, exit_angle, lane_offset, r_turn, straight, ds=0.1):
+    """
+    Path of a car driving counter-clockwise around a roundabout (right-hand traffic)
+    and leaving it on the leg in direction `exit_angle` (from the centre, rad).
+
+    It starts on the circle of radius r_lane at angle theta0, follows it, turns right on
+    an arc of radius r_turn tangent to that circle and to the outgoing lane (offset by
+    lane_offset to the right of the leg axis), then drives `straight` metres along the lane.
+    Returns a list of (x, y) points spaced by about ds.
+    """
+    cx, cy = center
+    # Built for an exit towards -y (south), then rotated onto exit_angle
+    rot = exit_angle + np.pi / 2
+    a, R, rho = lane_offset, r_lane, r_turn
+    # Turn centre: at distance R + rho from the centre and rho from the lane x = -a
+    tcx = -(a + rho)
+    tcy = -np.sqrt((R + rho) ** 2 - (a + rho) ** 2)
+    th_t = np.arctan2(tcy, tcx)                   # tangent point on the circle
+    th_0 = theta0 - rot
+    th_t = th_0 + (th_t - th_0) % (2 * np.pi)     # counter-clockwise from theta0
+    ring = np.arange(th_0, th_t, ds / R)
+    pts = [np.column_stack([R * np.cos(ring), R * np.sin(ring)])]
+    # right turn: clockwise around the turn centre, from the tangent point to heading -y
+    ph_0 = np.arctan2(-tcy, -tcx)
+    turn = np.arange(ph_0, 0.0, -ds / rho)
+    pts.append(np.column_stack([tcx + rho * np.cos(turn), tcy + rho * np.sin(turn)]))
+    line = np.arange(0.0, straight + ds / 2, ds)
+    pts.append(np.column_stack([np.full_like(line, -a), tcy - line]))
+    p = np.vstack(pts)
+    c, s = np.cos(rot), np.sin(rot)
+    p = p @ np.array([[c, s], [-s, c]]) + np.array([cx, cy])
+    return [tuple(map(float, q)) for q in p]
+
+
+# ------------------------------------------------------------------
+# Static obstacles
+#   (x_min, y_min, width, height)                   rectangle (axis-aligned)
+#   dict(shape='disk', center=(cx, cy), radius=r)   disk (e.g. roundabout central island)
+#   dict(shape='outside_disk', rect=(x, y, w, h), center=(cx, cy), radius=r)
+#       part of the rectangle outside the disk (e.g. the roadside between two
+#       legs of a roundabout)
+#   dict(shape='one_way_ring', center=(cx, cy), r_in=.., r_out=.., max_dev=..)
+#       traffic rule, not a physical obstacle: in the ring r_in <= r <= r_out the
+#       heading may differ by at most max_dev (rad) from the counter-clockwise tangent
+# ------------------------------------------------------------------
+
+def is_rect(obs):
+    return not isinstance(obs, dict)
+
+
+def static_polygon(obs, n=64):
+    """Outline (array (k, 2)) of a static obstacle for drawing, or None (traffic rule)."""
+    if is_rect(obs):
+        ox, oy, ow, oh = obs
+        return np.array([(ox, oy), (ox + ow, oy), (ox + ow, oy + oh), (ox, oy + oh)])
+    shape = obs['shape']
+    cx, cy = obs.get('center', (0.0, 0.0))
+    r = obs.get('radius')
+    if shape == 'disk':
+        a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        return np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a)])
+    if shape == 'outside_disk':
+        # rectangle outline, points inside the disk moved radially onto the circle
+        # (exact when the disk cuts one corner of the rectangle off)
+        ox, oy, ow, oh = obs['rect']
+        corners = [(ox, oy), (ox + ow, oy), (ox + ow, oy + oh), (ox, oy + oh), (ox, oy)]
+        p = np.vstack([np.linspace(corners[i], corners[i + 1], 4 * n, endpoint=False) for i in range(4)])
+        d = p - (cx, cy)
+        rho = np.hypot(d[:, 0], d[:, 1])
+        inside = rho < r
+        p[inside] = (cx, cy) + d[inside] * (r / np.maximum(rho[inside], 1e-9))[:, None]
+        return p
+    return None
+
+
+def _body_sdf(vehicle, qx, qy):
+    """Signed distance from the point (qx, qy), in the vehicle frame (rear-axle centre at
+    the origin), to the body rectangle (negative inside). Point vehicle: distance to the origin."""
+    corners = footprint_corners(vehicle)
+    if corners is None:
+        return np.hypot(qx, qy)
+    x_r, x_f, w = corners[0, 0], corners[1, 0], corners[2, 1]
+    dx = np.abs(qx - (x_r + x_f) / 2) - (x_f - x_r) / 2
+    dy = np.abs(qy) - w
+    outside = np.hypot(np.maximum(dx, 0.0), np.maximum(dy, 0.0))
+    return outside + np.minimum(np.maximum(dx, dy), 0.0)
+
+
+def _rotation_slack(vehicle, half):
+    """Largest displacement of a body point when the heading changes by at most `half`
+    (a yaw grid node stands for headings yaw +- half)."""
+    corners = footprint_corners(vehicle)
+    if corners is None:
+        return 0.0
+    return float(np.hypot(corners[:, 0], corners[:, 1]).max()) * half
+
+
+def disk_value(vehicle, x, y, yaw, half, cx, cy, r):
+    """
+    Implicit function (<= 0 inside) of the configuration-space disk: rear-axle states
+    (x, y, yaw) for which the body, at some heading in [yaw - half, yaw + half], meets the
+    disk of centre (cx, cy) and radius r. x, y, yaw broadcast together.
+    """
+    # disk centre in the vehicle frame
+    dx, dy = cx - x, cy - y
+    c, s = np.cos(yaw), np.sin(yaw)
+    qx, qy = c * dx + s * dy, -s * dx + c * dy
+    return _body_sdf(vehicle, qx, qy) - r - _rotation_slack(vehicle, half)
+
+
+def _body_outline(vehicle, spacing):
+    """Points along the body outline (vehicle frame), at most `spacing` apart, shape (k, 2)."""
+    corners = footprint_corners(vehicle)
+    pts = []
+    for a, b in zip(corners, np.roll(corners, -1, axis=0)):
+        n = max(1, int(np.ceil(np.hypot(*(b - a)) / spacing)))
+        pts.append(a + (b - a) * (np.arange(n) / n)[:, None])
+    return np.vstack(pts)
+
+
+def rect_outside_disk_value(vehicle, x, y, yaw, half, rect, cx, cy, r, spacing=0.5):
+    """
+    Implicit function (<= 0 inside) of the rear-axle states (x, y, yaw) for which the body,
+    at some heading in [yaw - half, yaw + half], meets the region rect minus disk.
+
+    The body outline is sampled every `spacing` metres. The region reaches past the body
+    (it is not contained in it), so the body meets it only if its outline does, i.e. if
+    some sample is within spacing / 2 of the region: each sample is tested against the
+    region grown by spacing / 2 plus the distance the sample moves over the yaw node
+    (conservative). The rectangle is grown in the max norm, which contains the Euclidean
+    growth.
+    """
+    ox, oy, ow, oh = rect
+    if footprint_corners(vehicle) is None:
+        samples = np.zeros((1, 2))
+    else:
+        samples = _body_outline(vehicle, spacing)
+    c, s = np.cos(yaw), np.sin(yaw)
+    value = np.inf
+    for xb, yb in samples:
+        buf = (spacing / 2 if len(samples) > 1 else 0.0) + np.hypot(xb, yb) * half
+        px, py = x + c * xb - s * yb, y + s * xb + c * yb
+        in_rect = np.maximum(np.maximum(ox - px, px - ox - ow), np.maximum(oy - py, py - oy - oh)) - buf
+        out_disk = (r - buf) - np.hypot(px - cx, py - cy)
+        value = np.minimum(value, np.maximum(in_rect, out_disk))
+    return value
 
 
 # ------------------------------------------------------------------

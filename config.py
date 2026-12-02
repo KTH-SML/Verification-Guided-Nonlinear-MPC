@@ -1,5 +1,7 @@
 import os
-from math import pi
+from math import pi, radians
+
+from obstacles import roundabout_path
 
 
 # ------------------------------------------------------------------
@@ -7,14 +9,17 @@ from math import pi
 #   'corridor'   : original small-scale corridor (SVEA 1:10, point vehicle)
 #   'urban_road' : full-size passenger car on a two-lane urban road, with
 #                  static blockages and several road users crossing it
+#   'roundabout' : full-size passenger car entering a single-lane roundabout,
+#                  with another car already driving around it
 # Select it here or with the environment variable SCENARIO=... at launch.
 # Everything that depends on the scenario (vehicle, map, obstacles, window,
 # grid, initial state) is defined in its block below.
 # ------------------------------------------------------------------
 
 SCENARIO = os.environ.get('SCENARIO', 'urban_road')
-if SCENARIO not in ('corridor', 'urban_road'):
-    raise ValueError(f"Unknown SCENARIO '{SCENARIO}' (expected 'corridor' or 'urban_road')")
+SCENARIOS = ('corridor', 'urban_road', 'roundabout')
+if SCENARIO not in SCENARIOS:
+    raise ValueError(f"Unknown SCENARIO '{SCENARIO}' (expected one of {', '.join(SCENARIOS)})")
 
 # ------------------------------------------------------------------
 # Verifier (HJ reachability)
@@ -101,13 +106,17 @@ SAFETY_V_MODE   = 'state'
 #   X0, Y0: lower-left corner of the map, XW, YW: its size. The whole map (the
 #   "city") is never gridded: only the long-horizon window is.
 #   OBSTACLES, GOAL: (x_min, y_min, width, height). OBSTACLES matches the
-#   geometry in verifier.build_env() and the animations.
+#   geometry in verifier.build_env() and the animations. OBSTACLES may also hold
+#   disks, rectangles minus a disk and the one-way rule of a roundabout (dicts,
+#   see obstacles.py).
 #
 # Dynamic obstacles: list of road users, each crossing the band between_y along y at
 #   center_x. width = x-extent, length = y-extent (along its motion).
 #   crossings: list of entry times t (direction alternates, + first) or (t, dir)
 #   with dir = +1 (towards +y) / -1 (towards -y). One crossing lasts
 #   (band + length) / speed. Shared by verifier.py and animation.py (obstacles.py).
+#   A road user may instead follow a path (list of (x, y) points of its body centre)
+#   at constant speed from t_start; then width = across and length = along its motion.
 #
 # Grid: GRID_POINTS = number of nodes for (x, y, yaw, vel) of the long-horizon WINDOW.
 # ------------------------------------------------------------------
@@ -136,6 +145,7 @@ if SCENARIO == 'corridor':
     LONG_TARGET_Y       = None         # band over the whole window height
     MISSION_TIME        = 20.0         # s
     SAFETY_MARGIN       = 0.2
+    LONG_REUSE          = False
 
     X0, Y0 = 0.0, 0.0
     XW, YW = 12.0, 4.0
@@ -182,6 +192,7 @@ elif SCENARIO == 'urban_road':
     LONG_TARGET_DEPTH   = 2.0          # m (2 cells in x)
     MISSION_TIME        = 30.0         # s
     SAFETY_MARGIN       = 0.2
+    LONG_REUSE          = False
 
     # Straight two-lane road, 120 m long, lanes of 3.5 m with a shoulder on each side
     # (more room between the blockages and the road edge):
@@ -232,6 +243,88 @@ elif SCENARIO == 'urban_road':
     GRID_POINTS = (49, 37, 37, 17)
     # Right lane centre, heading along the road, standing still
     X_INIT = [5.0, Y_RIGHT + LANE_WIDTH / 2, 0.0, 0.0]
+
+elif SCENARIO == 'roundabout':
+
+    # Vehicle and limits: as in the urban road scenario
+    WHEELBASE      = 2.70   # m
+    VEHICLE_LENGTH = 4.50   # m
+    VEHICLE_WIDTH  = 1.80   # m
+    REAR_OVERHANG  = 0.90   # m
+    MAX_VEL_VERIFIER   = 6.0    # m/s
+    MAX_ACCEL_VERIFIER = 4.0    # m/s^2
+    MAX_STEER_VERIFIER = 0.5    # rad (minimum turning radius 2.70 / tan 0.5 = 4.9 m)
+    MAX_VEL_MPC        = 6.0    # m/s
+    MAX_ACCEL_MPC      = 4.0    # m/s^2
+    MAX_STEER_MPC      = 0.5    # rad
+
+    # Single-lane roundabout (inscribed circle 28 m) with four two-lane legs, right-hand
+    # traffic (counter-clockwise). No splitter islands: they would leave the rear axle a
+    # corridor of a few grid cells next to them, where the sets propagate badly.
+    LANE_WIDTH  = 3.5
+    SHOULDER    = 1.0
+    LEG_HALF    = LANE_WIDTH + SHOULDER    # half width of a leg
+    RB_ISLAND   = 7.0     # m, radius of the central island
+    RB_OUTER    = 14.0    # m, outer edge of the ring (ring 7 m wide)
+    RB_LANE     = 10.5    # m, radius of the centre of the ring
+
+    # Map: west leg (ego approach), roundabout, east leg (exit). The long-horizon window is
+    # the whole map: it never moves and its target is always GOAL (WINDOW_BACK and
+    # LONG_TARGET_DEPTH are not used).
+    X0, Y0 = 0.0, 0.0
+    XW, YW = 60.0, 32.0
+    RB_CENTER = (X0 + 34.0, Y0 + YW / 2)
+    WINDOW_W, WINDOW_H  = XW, YW
+    WINDOW_BACK         = 6.0
+    LONG_TARGET_DEPTH   = 2.0
+    LONG_TARGET_Y       = None
+    # From the start to the goal: 15 m approach + about half the ring + 8 m exit ~ 55 m,
+    # about 10 s at full speed. The short-horizon sets use the long-horizon set up to
+    # T_U + HJ_PREDICTION = 4.6 s after its start, where 4.6 s less remain: with a few
+    # seconds of waiting at the entry -> horizon 16 s.
+    HJ_HORIZON          = 16.0         # s
+    MISSION_TIME        = 20.0         # s
+    SAFETY_MARGIN       = 0.2
+    # The window never moves, so every long-horizon problem is the same: solved once
+    LONG_REUSE          = True
+
+    cx, cy = RB_CENTER
+    big = max(XW, YW)              # the roadside blocks reach past the map edges
+    OBSTACLES = [
+        dict(shape='disk', center=RB_CENTER, radius=RB_ISLAND),          # central island
+        # roadside between the legs, outside the ring (NE, NW, SW, SE)
+        dict(shape='outside_disk', rect=(cx + LEG_HALF, cy + LEG_HALF, big, big),
+             center=RB_CENTER, radius=RB_OUTER),
+        dict(shape='outside_disk', rect=(cx - LEG_HALF - big, cy + LEG_HALF, big, big),
+             center=RB_CENTER, radius=RB_OUTER),
+        dict(shape='outside_disk', rect=(cx - LEG_HALF - big, cy - LEG_HALF - big, big, big),
+             center=RB_CENTER, radius=RB_OUTER),
+        dict(shape='outside_disk', rect=(cx + LEG_HALF, cy - LEG_HALF - big, big, big),
+             center=RB_CENTER, radius=RB_OUTER),
+        # one-way ring: no heading more than 100 deg away from counter-clockwise. Entering
+        # and leaving from the right lane of a leg needs less than 90 deg.
+        dict(shape='one_way_ring', center=RB_CENTER, r_in=RB_ISLAND, r_out=RB_OUTER,
+             max_dev=radians(100)),
+    ]
+    # Stop on the east leg, right lane (eastbound)
+    GOAL = (cx + 17.0, cy - LANE_WIDTH, 5.0, LANE_WIDTH)
+
+    # A car already in the roundabout: it drives past the west entry (where the ego car
+    # enters) at about t = 2.5 s and leaves at the south leg, which the ego car crosses
+    # behind it. Its path ends 20 m down the south leg, outside the map.
+    DYN_OBSTACLES = [
+        dict(name='circulating car', speed=5.0, width=1.8, length=4.5, t_start=0.0,
+             path=roundabout_path(RB_CENTER, RB_LANE, theta0=radians(135), exit_angle=-pi / 2,
+                                  lane_offset=LANE_WIDTH / 2, r_turn=8.0, straight=20.0)),
+    ]
+
+    # 0.5 m in x and y, 10 deg in yaw, 0.375 m/s in vel. An even number of yaw nodes puts
+    # nodes at 0, +-90 and 180 deg, the headings along the legs. With 0.8 m cells the
+    # long-horizon set propagates too slowly around the ring (numerical dissipation) and
+    # does not reach the start within the horizon.
+    GRID_POINTS = (121, 65, 36, 17)
+    # West leg, right lane, heading east towards the roundabout at 5 m/s
+    X_INIT = [X0 + 6.0, cy - LANE_WIDTH / 2, 0.0, 5.0]
 
 # Axes of the long-horizon WINDOW grid (not of the whole map). x, y bounds are those
 # of the initial window: the verifier moves them at every long-horizon update,
@@ -295,6 +388,7 @@ def run(registry):
             window_back         = WINDOW_BACK,
             long_target_depth   = LONG_TARGET_DEPTH,
             long_target_y       = LONG_TARGET_Y,
+            long_reuse          = LONG_REUSE,
         ),
         # MPC
         controller = dict(

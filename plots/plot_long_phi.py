@@ -39,6 +39,7 @@ if PYSPECT_SRC and PYSPECT_SRC not in sys.path:
 from pyspect import *  # noqa: E402,F403
 
 import config  # noqa: E402
+from obstacles import is_rect  # noqa: E402
 from verifier import Verifier  # noqa: E402
 
 OUT_DIR = os.path.join("results", "paper")
@@ -173,7 +174,7 @@ def main():
 
     # static obstacles (physical footprint, clipped to the window), extruded over the horizon
     first = True
-    for (ox, oy, ow, oh) in config.OBSTACLES:
+    for (ox, oy, ow, oh) in filter(is_rect, config.OBSTACLES):   # rectangles only
         bx0, bx1 = max(ox, wx0), min(ox + ow, wx1)
         by0, by1 = max(oy, wy0), min(oy + oh, wy1)
         if bx0 >= bx1 or by0 >= by1:
