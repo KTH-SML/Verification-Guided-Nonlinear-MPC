@@ -279,10 +279,11 @@ elif SCENARIO == 'roundabout':
     LONG_TARGET_DEPTH   = 2.0
     LONG_TARGET_Y       = None
     # From the start to the goal: 15 m approach + about half the ring + 8 m exit ~ 55 m,
-    # about 10 s at full speed. The short-horizon sets use the long-horizon set up to
-    # T_U + HJ_PREDICTION = 4.6 s after its start, where 4.6 s less remain: with a few
-    # seconds of waiting at the entry -> horizon 16 s.
-    HJ_HORIZON          = 16.0         # s
+    # about 10 s at full speed, more on the grid (numerical dissipation). The short-horizon
+    # sets use the long-horizon set up to T_U + HJ_PREDICTION = 4.6 s after its start, where
+    # 4.6 s less remain, and the car may have to wait at the entry -> horizon 18 s (with 16 s,
+    # a car stopped before the entry is only just inside the short-horizon sets).
+    HJ_HORIZON          = 18.0         # s
     MISSION_TIME        = 20.0         # s
     SAFETY_MARGIN       = 0.2
     # The window never moves, so every long-horizon problem is the same: solved once
@@ -318,11 +319,12 @@ elif SCENARIO == 'roundabout':
                                   lane_offset=LANE_WIDTH / 2, r_turn=8.0, straight=20.0)),
     ]
 
-    # 0.5 m in x and y, 10 deg in yaw, 0.375 m/s in vel. An even number of yaw nodes puts
+    # 0.6 m in x and y, 10 deg in yaw, 0.5 m/s in vel. An even number of yaw nodes puts
     # nodes at 0, +-90 and 180 deg, the headings along the legs. With 0.8 m cells the
     # long-horizon set propagates too slowly around the ring (numerical dissipation) and
-    # does not reach the start within the horizon.
-    GRID_POINTS = (121, 65, 36, 17)
+    # does not reach the start within the horizon. 2.6 M cells: a long-horizon set
+    # (91 time slices) takes about 1 GB of GPU memory.
+    GRID_POINTS = (101, 54, 36, 13)
     # West leg, right lane, heading east towards the roundabout at 5 m/s
     X_INIT = [X0 + 6.0, cy - LANE_WIDTH / 2, 0.0, 5.0]
 
