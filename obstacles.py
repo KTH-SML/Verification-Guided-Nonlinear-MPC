@@ -147,38 +147,58 @@ def path_disks(dyn_obs, t):
     return centres, float(np.hypot(l / (2 * N_COVER), w / 2))
 
 
-def roundabout_path(center, r_lane, theta0, exit_angle, lane_offset, r_turn, straight, ds=0.1):
+def roundabout_path(center, r_lane, exit_angle, lane_offset, r_turn, straight,
+                    theta0=None, entry_angle=None, approach=20.0, ds=0.1):
     """
     Path of a car driving counter-clockwise around a roundabout (right-hand traffic)
     and leaving it on the leg in direction `exit_angle` (from the centre, rad).
 
-    It starts on the circle of radius r_lane at angle theta0, follows it, turns right on
-    an arc of radius r_turn tangent to that circle and to the outgoing lane (offset by
-    lane_offset to the right of the leg axis), then drives `straight` metres along the lane.
+    The car starts either in the ring, on the circle of radius r_lane at angle theta0,
+    or `approach` metres before the roundabout on the leg in direction entry_angle, in
+    its incoming lane (offset by lane_offset to the right of the leg axis), and joins the
+    circle with a right turn on an arc of radius r_turn tangent to the lane and to the
+    circle. It follows the circle, leaves it with a right turn of radius r_turn onto the
+    outgoing lane of the exit leg and drives `straight` metres along it.
     Returns a list of (x, y) points spaced by about ds.
     """
+    if (theta0 is None) == (entry_angle is None):
+        raise ValueError("give either theta0 (start in the ring) or entry_angle (start on a leg)")
     cx, cy = center
-    # Built for an exit towards -y (south), then rotated onto exit_angle
-    rot = exit_angle + np.pi / 2
     a, R, rho = lane_offset, r_lane, r_turn
-    # Turn centre: at distance R + rho from the centre and rho from the lane x = -a
-    tcx = -(a + rho)
+    # Right turn between a lane and the circle, built for the leg towards -y (south):
+    # turn centre at distance R + rho from the centre and rho from the lane x = -a (exit)
+    # or x = +a (entry, mirrored)
+    tcx = a + rho
     tcy = -np.sqrt((R + rho) ** 2 - (a + rho) ** 2)
-    th_t = np.arctan2(tcy, tcx)                   # tangent point on the circle
-    th_0 = theta0 - rot
-    th_t = th_0 + (th_t - th_0) % (2 * np.pi)     # counter-clockwise from theta0
-    ring = np.arange(th_0, th_t, ds / R)
-    pts = [np.column_stack([R * np.cos(ring), R * np.sin(ring)])]
-    # right turn: clockwise around the turn centre, from the tangent point to heading -y
-    ph_0 = np.arctan2(-tcy, -tcx)
-    turn = np.arange(ph_0, 0.0, -ds / rho)
-    pts.append(np.column_stack([tcx + rho * np.cos(turn), tcy + rho * np.sin(turn)]))
+
+    def to_world(p, leg_angle):
+        rot = leg_angle + np.pi / 2
+        c, s = np.cos(rot), np.sin(rot)
+        return p @ np.array([[c, s], [-s, c]]) + np.array([cx, cy])
+
+    pts = []
+    if entry_angle is not None:
+        # northbound on x = +a, then clockwise around (tcx, tcy) onto the circle
+        line = np.arange(-approach, 0.0, ds)
+        seg = [np.column_stack([np.full_like(line, a), tcy + line])]
+        turn = np.arange(np.pi, np.arctan2(-tcy, -tcx), -ds / rho)
+        seg.append(np.column_stack([tcx + rho * np.cos(turn), tcy + rho * np.sin(turn)]))
+        pts.append(to_world(np.vstack(seg), entry_angle))
+        theta0 = np.arctan2(tcy, tcx) + entry_angle + np.pi / 2
+
+    # counter-clockwise on the circle, from theta0 to the tangent point of the exit turn
+    th_exit = np.arctan2(tcy, -tcx) + exit_angle + np.pi / 2
+    th_exit = theta0 + (th_exit - theta0) % (2 * np.pi)
+    ring = np.arange(theta0, th_exit, ds / R)
+    pts.append(np.column_stack([cx + R * np.cos(ring), cy + R * np.sin(ring)]))
+
+    # clockwise around (-tcx, tcy) from the tangent point to heading -y, then southbound on x = -a
+    turn = np.arange(np.arctan2(-tcy, tcx), 0.0, -ds / rho)
+    seg = [np.column_stack([-tcx + rho * np.cos(turn), tcy + rho * np.sin(turn)])]
     line = np.arange(0.0, straight + ds / 2, ds)
-    pts.append(np.column_stack([np.full_like(line, -a), tcy - line]))
-    p = np.vstack(pts)
-    c, s = np.cos(rot), np.sin(rot)
-    p = p @ np.array([[c, s], [-s, c]]) + np.array([cx, cy])
-    return [tuple(map(float, q)) for q in p]
+    seg.append(np.column_stack([np.full_like(line, -a), tcy - line]))
+    pts.append(to_world(np.vstack(seg), exit_angle))
+    return [tuple(map(float, q)) for q in np.vstack(pts)]
 
 
 # ------------------------------------------------------------------

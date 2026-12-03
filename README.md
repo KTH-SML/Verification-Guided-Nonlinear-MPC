@@ -148,9 +148,9 @@ Three scenarios are defined in `config.py`:
   changes, and road users cross the road: two cars, a pedestrian and a tram.
 - `corridor`: a 1:10 scale vehicle in a corridor with a slalom of blocks and one moving box.
 - `roundabout`: the same car enters a single-lane roundabout from the west and leaves it to
-  the east. Another car, already driving around the roundabout, passes in front of the
-  entry and then leaves at the south exit, so the car has to yield before entering. A
-  one-way rule forbids driving clockwise in the ring. The long-horizon window covers the whole roundabout and does not move.
+  the east. Three other cars drive around the roundabout and pass in front of the entry:
+  the gap between the first two is too short, so the car has to wait and enter in the
+  gap before the third one. A one-way rule forbids driving clockwise in the ring. The long-horizon window covers the whole roundabout and does not move.
 
 The main options are in `config.py`. Among them:
 

@@ -310,13 +310,23 @@ elif SCENARIO == 'roundabout':
     # Stop on the east leg, right lane (eastbound)
     GOAL = (cx + 17.0, cy - LANE_WIDTH, 5.0, LANE_WIDTH)
 
-    # A car already in the roundabout: it drives past the west entry (where the ego car
-    # enters) at about t = 2.5 s and leaves at the south leg, which the ego car crosses
-    # behind it. Its path ends 20 m down the south leg, outside the map.
+    # Traffic in the roundabout, all at 5 m/s. Times at which each car is at the west entry
+    # (where the ego car joins the ring), and the gap that follows:
+    #   car A  in the ring at t = 0, leaves at the south exit     1.6 - 3.2 s   gap 0.4 s (too short)
+    #   car B  in the ring at t = 0, leaves at the east exit      3.6 - 5.2 s   gap 3.5 s
+    #   car C  enters from the north leg, leaves at the south     8.7 - 10.2 s
+    # The ego car has to wait for both A and B and enter in the gap before C, which then
+    # drives behind it until the south exit. Car B leaves where the ego car does, so the
+    # ego car follows it there. Paths end 20 m down their exit leg, outside the map.
+    def ring_car(name, exit_angle, t_start=0.0, **start):
+        return dict(name=name, speed=5.0, width=1.8, length=4.5, t_start=t_start,
+                    path=roundabout_path(RB_CENTER, RB_LANE, exit_angle=exit_angle,
+                                         lane_offset=LANE_WIDTH / 2, r_turn=8.0, straight=20.0,
+                                         **start))
     DYN_OBSTACLES = [
-        dict(name='circulating car', speed=5.0, width=1.8, length=4.5, t_start=0.0,
-             path=roundabout_path(RB_CENTER, RB_LANE, theta0=radians(135), exit_angle=-pi / 2,
-                                  lane_offset=LANE_WIDTH / 2, r_turn=8.0, straight=20.0)),
+        ring_car('car A', exit_angle=-pi / 2, theta0=radians(135)),
+        ring_car('car B', exit_angle=0.0,     theta0=radians(80)),
+        ring_car('car C', exit_angle=-pi / 2, t_start=1.0, entry_angle=pi / 2, approach=20.0),
     ]
 
     # 0.6 m in x and y, 10 deg in yaw, 0.5 m/s in vel. An even number of yaw nodes puts
