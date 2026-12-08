@@ -17,6 +17,7 @@ from pyspect.systems.hj_reachability.bicycle4d import Bicycle4D
 
 import jax
 
+from corridor import corridor_value, goal_polygons, load_task_spec, polygons_value
 from obstacles import (crossing_events, footprint_extents, is_rect, follows_path, path_interval,
                        path_disks, disk_value, rect_outside_disk_value)
 from log import log, rule
@@ -97,6 +98,15 @@ class Verifier:
         self.YW = cfg['YW']
 
         self.OBSTACLES = cfg['obstacles']
+        # Map exported by task_spec (JSON): corridor (union of the lanelets of the set, outside
+        # is unsafe) and goal lanelets. None for the other scenarios.
+        self.TASK_SPEC = None
+        if cfg.get('task_spec'):
+            spec = load_task_spec(cfg['task_spec'])
+            self.TASK_SPEC = dict(path=cfg['task_spec'],
+                                  exterior=spec['corridor']['exterior'],
+                                  holes=spec['corridor']['holes'],
+                                  goal=goal_polygons(spec))
         self.DYN_OBS = cfg['dynamic_obstacles']
         # Body of the vehicle (None length: point vehicle, obstacles not inflated)
         self.VEHICLE = cfg.get('vehicle')
@@ -983,11 +993,13 @@ class Verifier:
 
         safe_region: inside the window and outside the static obstacles that intersect it.
             Every window edge is unsafe: the real map edges are walls, the others are the
-            limit of the map portion considered now.
+            limit of the map portion considered now. With a task_spec map, also inside the
+            corridor (the rear axle; the body is not checked against the corridor yet).
         target_loc: the final GOAL if it lies inside the window, otherwise a band of depth
             LONG_TARGET_DEPTH along the right edge of the window (direction of travel),
             outside the obstacles, restricted to LONG_TARGET_Y (e.g. the right lane). If a
             static obstacle covers that band, the band uses the whole window height.
+            With a task_spec map, the final goal is the goal lanelet polygons, stopped.
         """
         (x_lo, x_hi), (y_lo, y_hi) = window
 
@@ -1000,13 +1012,24 @@ class Verifier:
         # the window (those that do not reach it are ignored)
         obstacle_union = ImplicitSet(lambda impl: self._static_obstacles_value(impl, bx, by))
 
-        safe_region = Inter(window_box, Compl(obstacle_union))
+        safe_region = (Inter(window_box, Compl(obstacle_union)) if self.OBSTACLES
+                       else window_box)
+        spec = self.TASK_SPEC
+        if spec is not None:
+            corridor = ImplicitSet(lambda impl: corridor_value(
+                impl.axis_vec('x'), impl.axis_vec('y'), spec['exterior'], spec['holes']))
+            safe_region = Inter(safe_region, corridor)
 
         gx, gy, gw, gh = self.GOAL
         target_is_goal = bx[0] <= gx and gx + gw <= bx[1] and by[0] <= gy and gy + gh <= by[1]
         if target_is_goal:
             # final goal: inside the box and stopped (vel <= 1e-3 keeps only the vel = 0 grid nodes)
             target_loc = BoundedSet(x=(gx, gx + gw), y=(gy, gy + gh), vel=(..., 1e-3))
+            if spec is not None:
+                # task_spec map: the goal lanelets themselves (GOAL is their bounding box)
+                goal_lanelets = ImplicitSet(lambda impl: polygons_value(
+                    impl.axis_vec('x'), impl.axis_vec('y'), spec['goal']))
+                target_loc = Inter(goal_lanelets, BoundedSet(vel=(..., 1e-3)))
             target_rect = tuple(self.GOAL)
         else:
             band_x = (max(x_hi - self.LONG_TARGET_DEPTH, bx[0]), bx[1])

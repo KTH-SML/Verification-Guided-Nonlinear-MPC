@@ -1,0 +1,137 @@
+"""
+Lanelet set exported by task_spec (task_spec/export.py) on the verifier side: numpy and
+matplotlib only, no CommonRoad.
+
+    load_task_spec(path)                     the JSON file, with the corridor rings as arrays
+    corridor_value(x, y, exterior, holes)    signed distance to the corridor (m): < 0 inside
+
+corridor_value takes broadcastable x, y (e.g. impl.axis_vec('x'), impl.axis_vec('y'), shapes
+(1, nx, 1, 1, 1) and (1, 1, ny, 1, 1)) and returns their broadcast shape, like the static
+obstacle values of the verifier, so it can be wrapped in an ImplicitSet.
+
+    python3 corridor.py        check: corridor on a 0.6 m grid, figure in results/task_spec/
+"""
+import json
+from pathlib import Path
+
+import numpy as np
+from matplotlib.path import Path as MplPath
+
+TASK_SPEC = Path(__file__).parent / 'task_spec' / 'set_ESP_Toledo-22_1_T-1.json'
+
+
+def load_task_spec(path=TASK_SPEC):
+    """The exported set; corridor exterior and holes as (n, 2) arrays (frame of the file)."""
+    data = json.loads(Path(path).read_text())
+    data['corridor']['exterior'] = np.asarray(data['corridor']['exterior'], dtype=float)
+    data['corridor']['holes'] = [np.asarray(h, dtype=float) for h in data['corridor']['holes']]
+    return data
+
+
+def _closed(ring):
+    return ring if np.array_equal(ring[0], ring[-1]) else np.vstack([ring, ring[:1]])
+
+
+def corridor_value(x, y, exterior, holes=(), chunk=4096):
+    """
+    Signed distance (m) from the points (x, y) to the boundary of the corridor (polygon
+    `exterior` minus the polygons `holes`): negative inside, positive outside.
+
+    Inside: in the exterior and in no hole (matplotlib point-in-polygon).
+    Distance: to the nearest segment of the exterior and of the holes.
+    """
+    X, Y = np.broadcast_arrays(np.asarray(x, dtype=float), np.asarray(y, dtype=float))
+    points = np.column_stack([X.ravel(), Y.ravel()])
+
+    rings = [_closed(exterior)] + [_closed(h) for h in holes]
+    a = np.vstack([r[:-1] for r in rings])          # segment starts (S, 2)
+    ab = np.vstack([r[1:] - r[:-1] for r in rings])  # segment vectors (S, 2)
+    ab2 = np.maximum((ab ** 2).sum(1), 1e-12)
+
+    dist = np.empty(len(points))
+    for i in range(0, len(points), chunk):          # chunks: (chunk, S) arrays stay small
+        ap = points[i:i + chunk, None, :] - a        # (c, S, 2)
+        t = np.clip((ap * ab).sum(2) / ab2, 0.0, 1.0)
+        dist[i:i + chunk] = np.sqrt(((ap - t[..., None] * ab) ** 2).sum(2)).min(1)
+
+    inside = MplPath(exterior).contains_points(points)
+    for h in holes:
+        inside &= ~MplPath(h).contains_points(points)
+    return np.where(inside, -dist, dist).reshape(X.shape)
+
+
+def goal_polygons(data):
+    """Polygons (n, 2) of the goal lanelets."""
+    by_id = {l['id']: l for l in data['lanelets']}
+    return [np.asarray(by_id[i]['polygon'], dtype=float) for i in data['goal']['lanelets']]
+
+
+def polygons_value(x, y, polygons):
+    """Signed distance to the union of `polygons` (approximation: min of the single values,
+    exact outside, inside it is the distance to the nearest edge of one polygon)."""
+    return np.min([corridor_value(x, y, p) for p in polygons], axis=0)
+
+
+def route_length(data):
+    """
+    Shortest drive (m) from the start lanelets to the goal lanelets along the centre lines:
+    moving to a successor costs the length of the lanelet left behind, a lane change costs
+    nothing. Used to choose the time horizon.
+    """
+    import heapq
+    by_id = {l['id']: l for l in data['lanelets']}
+    length = {i: float(np.sum(np.linalg.norm(np.diff(np.asarray(l['center']), axis=0), axis=1)))
+              for i, l in by_id.items()}
+    goal = set(data['goal']['lanelets'])
+    queue = [(0.0, i) for i in data['start']['lanelets'] if i in by_id]
+    done = set()
+    while queue:
+        d, i = heapq.heappop(queue)
+        if i in done:
+            continue
+        done.add(i)
+        if i in goal:
+            return d + length[i]
+        lanelet = by_id[i]
+        for j in lanelet['successors']:
+            heapq.heappush(queue, (d + length[i], j))
+        for j in (lanelet['left'], lanelet['right']):
+            if j is not None:
+                heapq.heappush(queue, (d, j))
+    raise ValueError('the goal cannot be reached from the start in the exported set')
+
+
+def _check(step=0.6, out=Path('results/task_spec/corridor_check.png')):
+    """Corridor on a grid with the shapes of the verifier axes; zero level over the lanelets."""
+    import matplotlib.pyplot as plt
+
+    data = load_task_spec()
+    width, height = data['size']
+    x = np.arange(0.0, width + step, step).reshape(1, -1, 1, 1, 1)    # like impl.axis_vec('x')
+    y = np.arange(0.0, height + step, step).reshape(1, 1, -1, 1, 1)   # like impl.axis_vec('y')
+    c = data['corridor']
+    value = corridor_value(x, y, c['exterior'], c['holes'])
+    print(f"{data['scenario']}: {len(data['lanelets'])} lanelets, size {data['size']} m")
+    print(f'grid x {x.shape}, y {y.shape} -> value {value.shape}')
+    print(f'inside {np.sum(value < 0)} of {value.size} nodes ({100 * np.mean(value < 0):.1f} %), '
+          f'value in [{value.min():.2f}, {value.max():.2f}] m')
+
+    v = value[0, :, :, 0, 0]
+    fig, ax = plt.subplots(figsize=(8, 7))
+    m = ax.pcolormesh(x.ravel(), y.ravel(), v.T, cmap='RdBu', vmin=-10, vmax=10,
+                      shading='nearest')
+    fig.colorbar(m, ax=ax, shrink=0.7, label='corridor value (m): < 0 inside')
+    for lanelet in data['lanelets']:
+        ax.fill(*np.array(lanelet['polygon']).T, fc='none', ec='0.3', lw=0.4)
+    ax.contour(x.ravel(), y.ravel(), v.T, levels=[0.0], colors='black', linewidths=1.5)
+    ax.plot(*data['start']['position'], 'o', color='#ee6c4d')
+    ax.set_aspect('equal')
+    ax.set_title(f"{data['scenario']}: corridor value on a {step} m grid "
+                 '(black: zero level, grey: lanelets)', fontsize=9)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=120, bbox_inches='tight')
+    print(f'figure -> {out}')
+
+
+if __name__ == '__main__':
+    _check()

@@ -6,6 +6,7 @@ Example: all lanelets from which the goal can be reached, starting from the vehi
 
 Same scenario as example_roundabout.py (ESP_Toledo-22_1_T-1, a two-lane roundabout); the
 vehicle is in the middle of START_LANELET, heading along the lane. See reachable.py.
+The set is exported for the verifier to EXPORT (see export.py).
 """
 from pathlib import Path
 
@@ -14,13 +15,15 @@ import numpy as np
 
 from commonroad.common.file_reader import CommonRoadFileReader
 
+from task_spec.export import export_set
 from task_spec.reachable import draw, lanelet_graph, reachable_set, steps_to_goal
 
 SCENARIO = Path(__file__).parent / 'scenarios' / 'ESP_Toledo-22_1_T-1.xml'
-START_LANELET = 61605                          # south entry
-GOAL_LANELETS = [61450]                        # south-west exit
+START_LANELET = 61605                          # north-west entry
+GOAL_LANELETS = [61882]                        # south-west exit (a quarter lap)
 PLOT_LIMITS = [-1015, -890, -600, -465]        # x_min, x_max, y_min, y_max (m)
 OUT = Path('results/task_spec/example_reachable.png')
+EXPORT = Path('task_spec/set_ESP_Toledo-22_1_T-1.json')   # for the verifier
 
 
 def main():
@@ -53,6 +56,11 @@ def main():
     OUT.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT, dpi=130, bbox_inches='tight')
     print(f'figure -> {OUT}')
+
+    data = export_set(EXPORT, str(scenario.scenario_id), net, start, position, heading,
+                      GOAL_LANELETS, steps)
+    print(f'set -> {EXPORT} (origin {data["origin"]}, size {data["size"]} m, '
+          f'{len(data["lanelets"])} lanelets, corridor with {len(data["corridor"]["holes"])} hole)')
 
 
 if __name__ == '__main__':

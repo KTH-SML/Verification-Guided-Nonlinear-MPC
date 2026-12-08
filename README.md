@@ -140,9 +140,11 @@ files. Without it, they still save an interactive HTML file.
 python3 runtime.py                       # urban road scenario (default)
 SCENARIO=corridor python3 runtime.py     # small-scale corridor scenario
 SCENARIO=roundabout python3 runtime.py   # roundabout scenario
+SCENARIO=task_spec python3 runtime.py    # map exported by task_spec (CommonRoad lanelets)
+TASK_SPEC=path/to/set.json SCENARIO=task_spec python3 runtime.py   # another exported map
 ```
 
-Three scenarios are defined in `config.py`:
+Four scenarios are defined in `config.py`:
 
 - `urban_road`: a full-size car on a 120 m two-lane road. Static blockages force lane
   changes, and road users cross the road: two cars, a pedestrian and a tram.
@@ -151,6 +153,19 @@ Three scenarios are defined in `config.py`:
   the east. Three other cars drive around the roundabout and pass in front of the entry:
   the gap between the first two is too short, so the car has to wait and enter in the
   gap before the third one. A one-way rule forbids driving clockwise in the ring. The long-horizon window covers the whole roundabout and does not move.
+- `task_spec`: the same car on a real map, read from a JSON file exported by `task_spec/`
+  (default `task_spec/set_ESP_Toledo-22_1_T-1.json`: the ESP_Toledo-22_1_T-1 two-lane
+  roundabout from the CommonRoad scenario database, from the north-west entry to the
+  south-west exit). The safe region is the union of the lanelets from which the goal can be
+  reached (outside them is unsafe); the target is the goal lanelet, stopped. Map, start,
+  goal and horizon come from the file; no obstacles. The long-horizon window covers the
+  whole map and does not move. Only the rear axle is kept inside the lanelets, and there
+  is no driving direction yet. With the default file the grid has 12.7 M cells and a
+  long-horizon set takes about 8 GB (`HORIZON_FACTOR` and `GRID_STEP` in `config.py`).
+
+  The JSON is written by `task_spec/example_reachable.py`, which needs its own environment
+  (CommonRoad tools, `task_spec/requirements.txt`); `SCENARIO=task_spec` itself only needs
+  the main one.
 
 The main options are in `config.py`. Among them:
 
