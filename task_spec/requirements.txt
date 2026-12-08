@@ -1,0 +1,5 @@
+# Task specification: CommonRoad maps and routes.
+# commonroad-route-planner 2025.0.1 (latest) does not work with commonroad-io 2026.1
+# (it imports commonroad.geometry.shape, removed in 2026.1): use commonroad-io 2024.3.
+commonroad-io==2024.3
+commonroad-route-planner==2025.0.1
