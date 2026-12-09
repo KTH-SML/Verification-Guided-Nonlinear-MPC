@@ -101,7 +101,34 @@ def route_length(data):
     raise ValueError('the goal cannot be reached from the start in the exported set')
 
 
-def _check(step=0.6, out=Path('results/task_spec/corridor_check.png')):
+def centre_arclength(x, y, centre, chunk=4096):
+    """
+    Position of the points (x, y) along the centre line `centre` (n, 2): arc length (m) of
+    their projection on the nearest segment. Broadcastable x, y as in corridor_value.
+    """
+    X, Y = np.broadcast_arrays(np.asarray(x, dtype=float), np.asarray(y, dtype=float))
+    points = np.column_stack([X.ravel(), Y.ravel()])
+    a, ab = centre[:-1], np.diff(centre, axis=0)
+    ab2 = np.maximum((ab ** 2).sum(1), 1e-12)
+    start = np.concatenate([[0.0], np.cumsum(np.sqrt(ab2))])[:-1]
+    s = np.empty(len(points))
+    for i in range(0, len(points), chunk):
+        ap = points[i:i + chunk, None, :] - a                       # (c, S, 2)
+        t = np.clip((ap * ab).sum(2) / ab2, 0.0, 1.0)
+        nearest = np.sqrt(((ap - t[..., None] * ab) ** 2).sum(2)).argmin(1)
+        rows = np.arange(len(nearest))
+        s[i:i + chunk] = start[nearest] + t[rows, nearest] * np.sqrt(ab2[nearest])
+    return s.reshape(X.shape)
+
+
+def lanelet_piece_value(x, y, polygon, centre, s_from, s_to):
+    """Signed value (< 0 inside) of the part of a lanelet between the arc lengths s_from and
+    s_to (m) of its centre line: inside the polygon and between the two cross sections."""
+    s = centre_arclength(x, y, centre)
+    return np.maximum(corridor_value(x, y, polygon), np.maximum(s_from - s, s - s_to))
+
+
+def _check(step=0.6,out=Path('results/task_spec/corridor_check.png')):
     """Corridor on a grid with the shapes of the verifier axes; zero level over the lanelets."""
     import matplotlib.pyplot as plt
 

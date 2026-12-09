@@ -250,11 +250,21 @@ class Animation:
                 zorder=8, label=f"long-horizon window v{g['version']}",
             ))
             tx, ty, tw, th = g['target']
-            ax.add_patch(plt.Rectangle(
-                (tx, ty), tw, th,
-                facecolor="lime", edgecolor="lime", alpha=0.35, linewidth=1.5,
-                zorder=8, label="goal" if g['target_is_goal'] else "long-horizon target",
-            ))
+            label = "goal" if g['target_is_goal'] else "long-horizon target"
+            if g.get('target_mask') is not None:
+                # task_spec map: the target grid nodes themselves (a piece of lanelet)
+                mask = g['target_mask']
+                ax.contourf(np.linspace(wx0, wx1, mask.shape[0]), np.linspace(wy0, wy1, mask.shape[1]),
+                            mask.T.astype(float), levels=[0.5, 1.5], colors=["lime"],
+                            alpha=0.6, zorder=8)
+                ax.add_patch(plt.Rectangle((tx, ty), 0, 0, facecolor="lime", alpha=0.6,
+                                           label=label))   # legend entry only
+            else:
+                ax.add_patch(plt.Rectangle(
+                    (tx, ty), tw, th,
+                    facecolor="lime", edgecolor="lime", alpha=0.35, linewidth=1.5,
+                    zorder=8, label=label,
+                ))
 
         # ------------------------------------------------------------------
         # Helper: heading arrow
