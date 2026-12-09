@@ -32,8 +32,8 @@ from plot_long_phi import OUT_DIR, box_edges, box_mesh, load_or_compute  # sets 
 from pyspect import *  # noqa: F403
 
 import config
-from obstacles import crossing_events, is_rect
-from verifier import Verifier
+from verifier.obstacles import crossing_events, is_rect
+from verifier.verifier import Verifier
 
 
 def compute_short(k, long0):

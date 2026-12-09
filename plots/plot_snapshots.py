@@ -34,8 +34,8 @@ from matplotlib.patches import Patch
 # (config, verifier, obstacles, ...) importable from this subfolder
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import urban_scene as us
-from obstacles import obstacle_rects
+import visualization.urban_scene as us
+from verifier.obstacles import obstacle_rects
 
 plt.rcParams.update({
     "font.family": "serif",

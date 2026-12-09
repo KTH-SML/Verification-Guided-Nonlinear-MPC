@@ -3,9 +3,9 @@ from multiprocessing.managers import SyncManager
 from multiprocessing.shared_memory import SharedMemory
 
 import config
-from verifier import Verifier
-from controller import Controller
-from animation import Animation
+from verifier.verifier import Verifier
+from controller.controller import Controller
+from visualization.animation import Animation
 
 
 class Runtime:

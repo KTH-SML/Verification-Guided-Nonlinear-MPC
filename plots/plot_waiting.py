@@ -35,7 +35,7 @@ from scipy.ndimage import zoom
 # (config, verifier, obstacles, ...) importable from this subfolder
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from obstacles import obstacle_rects
+from verifier.obstacles import obstacle_rects
 from plot_paper import C_SHORT, INK, INK2, GRID, SYM_LONG, SYM_SHORT, tint, _save  # paper style
 
 C_ROAD, C_MARK, C_STATIC, C_DYN = "#ecebe7", "#ffffff", "#9a9893", "#d62728"

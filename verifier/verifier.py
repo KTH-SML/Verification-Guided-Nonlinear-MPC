@@ -17,8 +17,8 @@ from pyspect.systems.hj_reachability.bicycle4d import Bicycle4D
 
 import jax
 
-from corridor import corridor_value, lanelet_piece_value, load_task_spec
-from obstacles import (crossing_events, footprint_extents, is_rect, follows_path, path_interval,
+from verifier.corridor import corridor_value, lanelet_piece_value, load_task_spec
+from verifier.obstacles import (crossing_events, footprint_extents, is_rect, follows_path, path_interval,
                        path_disks, disk_value, rect_outside_disk_value)
 from log import log, rule
 
