@@ -81,7 +81,7 @@ class Verifier:
         cfg = self.registry['config']
 
         self.TIMESTEP = cfg['verifier']['timestep']
-        self.HORIZON = cfg['verifier']['horizon']
+        self.LONG_HORIZON = cfg['verifier']['long_horizon']
         self.MISSION_TIME = cfg['mission_time']
 
         self.WHEELBASE = cfg['wheelbase']
@@ -129,32 +129,32 @@ class Verifier:
 
         # Receding long-horizon window: self.impl and self.impl_short (short-horizon sets before
         # cropping) share the grid of the long-horizon window in use, moved by activate_long.
-        self.WINDOW_SIZE = tuple(cfg['verifier']['window_size'])
-        self.WINDOW_BACK = cfg['verifier']['window_back']
-        self.LONG_UPDATE = cfg['verifier']['long_update']
-        self.LONG_TARGET_DEPTH = cfg['verifier']['long_target_depth']
-        self.LONG_TARGET_Y = cfg['verifier'].get('long_target_y')   # (y_lo, y_hi) or None
+        self.LONG_WINDOW_SIZE = tuple(cfg['verifier']['long_window_size'])
+        self.LONG_WINDOW_BACK = cfg['verifier']['long_window_back']
+        self.LONG_SET_SPACING = cfg['verifier']['long_set_spacing']
+        self.LONG_TARGET_DEPTH = cfg['verifier']['long_target_depth']   # None for task_spec
+        self.LONG_TARGET_Y = cfg['verifier']['long_target_y']   # (y_lo, y_hi) or None
         # task_spec map: length of the target piece of lanelet (same for every lanelet, see
         # _step_target)
-        self.LONG_TARGET_LENGTH = cfg['verifier'].get('long_target_length') or 5.0
+        self.LONG_TARGET_LENGTH = cfg['verifier']['long_target_length']
         # Reuse the previous long-horizon solution when the window has not moved (see solve_long)
-        self.LONG_REUSE = cfg['verifier'].get('long_reuse', False)
+        self.LONG_REUSE = cfg['verifier']['long_reuse']
         self._long_cache = None
         self.window = None
         self.long_version = -1
         self.long_t0 = None
         self.long_timeline = []
-        self.LONG_LEAD = cfg['verifier'].get('long_lead', 1.0)
+        self.LONG_DELAY = cfg['verifier']['long_delay']
         # Long-horizon sets solved by the background thread, not yet used: version -> solution
         self.long_ready = {}
         self.long_cond = threading.Condition()
         self.long_error = None
 
-        self.T_PRED = cfg['verifier']['t_prediction']
+        self.SHORT_HORIZON = cfg['verifier']['short_horizon']
         self.SHORT_AXES = []
         for ax in self.AXES:
             if ax['name'] == 't':
-                self.SHORT_AXES.append(dict(name='t', bounds=[0.0, self.T_PRED], step=self.TIMESTEP))
+                self.SHORT_AXES.append(dict(name='t', bounds=[0.0, self.SHORT_HORIZON], step=self.TIMESTEP))
             else:
                 self.SHORT_AXES.append(dict(ax))
 
@@ -162,11 +162,11 @@ class Verifier:
         self.impl_short = TVHJImpl(dynamics.copy(), self.SHORT_AXES)
 
         # Cropped short-horizon impl: the PDE is solved only on a box of the window (see crop_box)
-        self.T_DELAY = cfg['verifier'].get('t_delay', self.T_PRED)
-        self.SHORT_PERIOD = cfg['verifier'].get('short_period', 1.0)
-        self.CROP_METHOD = cfg['verifier'].get('crop_method', 'zero_level')
-        self.CROP_AXES = {name.lstrip('*') for name in cfg['verifier'].get('crop_axes', ())}
-        self.CROP_MARGIN = cfg['verifier'].get('crop_margin', 3)
+        self.SHORT_DELAY = cfg['verifier']['short_delay']
+        self.SHORT_SET_SPACING = cfg['verifier']['short_set_spacing']
+        self.SHORT_CROP_METHOD = cfg['verifier']['short_crop_method']
+        self.SHORT_CROP_AXES = {name.lstrip('*') for name in cfg['verifier']['short_crop_axes']}
+        self.SHORT_CROP_MARGIN = cfg['verifier']['short_crop_margin']
         self.setup_crop(dynamics.copy())
 
         if not self.load_from_file:
@@ -177,22 +177,22 @@ class Verifier:
 
         # Per-set statistics of the short-horizon PDE, one file per crop method (to compare methods)
         os.makedirs(self.results_dir, exist_ok=True)
-        self.stats_path = os.path.join(self.results_dir, f"crop_{self.CROP_METHOD}.csv")
+        self.stats_path = os.path.join(self.results_dir, f"crop_{self.SHORT_CROP_METHOD}.csv")
         self.stats = []
         with open(self.stats_path, 'w', newline='') as f:
             csv.writer(f).writerow(self.STATS_FIELDS)
 
         n_full = [len(c) for c in self.coords]
-        axes = ', '.join(n for n in (ax['name'].lstrip('*') for ax in self.AXES) if n in self.CROP_AXES) or 'none'
+        axes = ', '.join(n for n in (ax['name'].lstrip('*') for ax in self.AXES) if n in self.SHORT_CROP_AXES) or 'none'
         log("Verifier", f"JAX backend: {jax.default_backend()} ({', '.join(map(str, jax.devices()))})")
         log("Verifier", f"Window grid {'x'.join(map(str, n_full))} = {int(np.prod(n_full)):,} cells, "
                         f"dt = {self.TIMESTEP} s")
-        log("Verifier", f"Long-horizon window {self.HORIZON} s, one every {self.LONG_UPDATE} s, "
-                        f"computed {self.LONG_LEAD} s ahead (background thread)")
-        log("Verifier", f"Short-horizon window {self.T_PRED} s, one every {self.SHORT_PERIOD} s, "
-                        f"computed {self.T_DELAY} s ahead")
-        log("Verifier", f"Crop method: {self.CROP_METHOD} (axes: {axes}, margin: {self.CROP_MARGIN} cells)"
-                        + (f", fixed box {'x'.join(map(str, self.reach_n))}" if self.CROP_METHOD == 'reach' else ""))
+        log("Verifier", f"Long-horizon window {self.LONG_HORIZON} s, one every {self.LONG_SET_SPACING} s, "
+                        f"computed {self.LONG_DELAY} s ahead (background thread)")
+        log("Verifier", f"Short-horizon window {self.SHORT_HORIZON} s, one every {self.SHORT_SET_SPACING} s, "
+                        f"computed {self.SHORT_DELAY} s ahead")
+        log("Verifier", f"Crop method: {self.SHORT_CROP_METHOD} (axes: {axes}, margin: {self.SHORT_CROP_MARGIN} cells)"
+                        + (f", fixed box {'x'.join(map(str, self.reach_n))}" if self.SHORT_CROP_METHOD == 'reach' else ""))
         log("Verifier", f"Short-horizon PDE statistics -> {self.stats_path}")
 
     def run(self):
@@ -208,16 +208,16 @@ class Verifier:
         # compute_start / compute_end / loop_end are wall-clock times (absolute).
         timeline: list = []
 
-        # Schedule origin (simulation time): long-horizon set j covers [t_ref + j*T_U, ... + HORIZON],
-        # short-horizon set k starts at t_ref + k*T_L.
+        # Schedule origin (simulation time): long-horizon set j covers [t_ref + j*LONG_SET_SPACING, ... + LONG_HORIZON],
+        # short-horizon set k starts at t_ref + k*SHORT_SET_SPACING.
         t_ref = float(self.registry.get('time', 0.0))
 
         # Long-horizon set 0 is solved here (the MPC waits for the first short-horizon set), the next ones in
-        # a background thread, each LONG_LEAD seconds before its window starts.
+        # a background thread, each LONG_DELAY seconds before its window starts.
         self.activate_long(self.solve_long(0, t_ref, self.registry.get('state', self.registry['x0'])))
         if not self.load_from_file and not self.slice_data:
             threading.Thread(target=self.long_loop, args=(t_ref,), daemon=True).start()
-        T_DELAY = self.T_DELAY
+        SHORT_DELAY = self.SHORT_DELAY
 
         while self.load_from_file:
 
@@ -264,20 +264,20 @@ class Verifier:
             break
 
         # Slow loop
-        # Fixed schedule in simulation time: short-horizon window k starts at t_ref + k * T_L,
-        # independently of the computation time. Its computation starts T_DELAY earlier
+        # Fixed schedule in simulation time: short-horizon window k starts at t_ref + k * SHORT_SET_SPACING,
+        # independently of the computation time. Its computation starts SHORT_DELAY earlier
         # (set 0 starts at t_ref with no delay: the MPC waits for it).
-        T_L = self.SHORT_PERIOD
+        SHORT_SET_SPACING = self.SHORT_SET_SPACING
         last_plan_start = -np.inf
         while not self.load_from_file and not self.slice_data and self.registry.get('time', 0.0) <= self.MISSION_TIME - 1.0:
 
-            # Every window lasts exactly T_PRED (the length of the time axis of the short-horizon sets):
+            # Every window lasts exactly SHORT_HORIZON (the length of the time axis of the short-horizon sets):
             # near the end of the mission the window is moved earlier, not shortened.
-            t_plan_start = min(t_ref + data_set_no * T_L, self.MISSION_TIME - self.T_PRED)
-            t_plan_end = t_plan_start + self.T_PRED
-            t_tick = t_plan_start - (T_DELAY if data_set_no > 0 else 0.0)
+            t_plan_start = min(t_ref + data_set_no * SHORT_SET_SPACING, self.MISSION_TIME - self.SHORT_HORIZON)
+            t_plan_end = t_plan_start + self.SHORT_HORIZON
+            t_tick = t_plan_start - (SHORT_DELAY if data_set_no > 0 else 0.0)
 
-            # The last window [MISSION_TIME - T_PRED, MISSION_TIME] is already published
+            # The last window [MISSION_TIME - SHORT_HORIZON, MISSION_TIME] is already published
             if t_plan_start <= last_plan_start + 1e-9:
                 log("Verifier", f"Last window [{t_plan_start:.2f}, {t_plan_end:.2f}] s already computed: stop.",
                     float(self.registry.get('time', 0.0)))
@@ -292,21 +292,21 @@ class Verifier:
             current_time = float(self.registry.get('time', 0.0))
             if current_time > t_tick + 1e-6:
                 log("Verifier", f"WARNING: s{data_set_no} computation starts {current_time - t_tick:4.2f} s "
-                                f"after its tick ({t_tick:.2f} s): previous computation longer than T_L",
+                                f"after its tick ({t_tick:.2f} s): previous computation longer than SHORT_SET_SPACING",
                     current_time)
 
             # Long-horizon solution for this window: the latest one starting no later than the
-            # window (version floor((t_plan_start - t_ref) / T_U)), solved in the background.
-            self.select_long(int(np.floor((t_plan_start - t_ref) / self.LONG_UPDATE + 1e-9)),
+            # window (version floor((t_plan_start - t_ref) / LONG_SET_SPACING)), solved in the background.
+            self.select_long(int(np.floor((t_plan_start - t_ref) / self.LONG_SET_SPACING + 1e-9)),
                                t_plan_end)
             if self.stop_event.is_set():
                 break
-            if t_plan_end > self.long_t0 + self.HORIZON + 1e-9:
+            if t_plan_end > self.long_t0 + self.LONG_HORIZON + 1e-9:
                 log("Verifier", f"WARNING: short-horizon window ends at {t_plan_end:.2f} s, past the horizon of "
-                                f"long-horizon set v{self.long_version} ({self.long_t0 + self.HORIZON:.2f} s)",
+                                f"long-horizon set v{self.long_version} ({self.long_t0 + self.LONG_HORIZON:.2f} s)",
                     current_time)
 
-            # The window starts T_DELAY in the future, so the current state is
+            # The window starts SHORT_DELAY in the future, so the current state is
             # used as an approximation of the state at t_plan_start.
             state_now = self.registry.get('state', self.registry['x0'])
 
@@ -382,10 +382,10 @@ class Verifier:
             late = max(0.0, sim_time_after - t_plan_start)
             if late > 1e-6:
                 log(set_tag, f"WARNING: published {late:4.2f} s after its window start "
-                             f"(computation longer than T_DELAY = {T_DELAY} s)", sim_time_after)
+                             f"(computation longer than SHORT_DELAY = {SHORT_DELAY} s)", sim_time_after)
 
             self.record_stats(dict(
-                method=self.CROP_METHOD, set=data_set_no, t_start=t_plan_start, t_end=t_plan_end,
+                method=self.SHORT_CROP_METHOD, set=data_set_no, t_start=t_plan_start, t_end=t_plan_end,
                 long_version=self.long_version,
                 n_x=shape[0], n_y=shape[1], n_yaw=shape[2], n_vel=shape[3],
                 cells=int(np.prod(shape)), cells_pct=crop_pct,
@@ -432,7 +432,7 @@ class Verifier:
 
             task = UNTIL(env['safe_region'], target_set)
 
-            info = {'interval': (0.0, self.HORIZON), 'name': 'foo'}
+            info = {'interval': (0.0, self.LONG_HORIZON), 'name': 'foo'}
 
             # task = self.create_task()
 
@@ -471,7 +471,7 @@ class Verifier:
         Solve long-horizon problem `version` on a window placed around `state`, on self.impl_long
         (it does not touch the state used by the short-horizon loop: see activate_long).
 
-        The window covers [t_g, t_g + HORIZON] in time and WINDOW_W x WINDOW_H in space;
+        The window covers [t_g, t_g + LONG_HORIZON] in time and LONG_WINDOW_W x LONG_WINDOW_H in space;
         its target is the band on the right edge (or the final goal once inside).
         Publishes:
             progress.ttr.<version>    time-to-reach map on the window grid (yaw extended)
@@ -482,7 +482,7 @@ class Verifier:
         compute_start = tm.time()
         # 'time' is written by the MPC from its first step on; before that the simulation is
         # at its start (0), not at t_g: long-horizon sets solved while the MPC waits for the first
-        # short-horizon set (v0, and v1 if LONG_LEAD >= LONG_UPDATE) are computed at time 0
+        # short-horizon set (v0, and v1 if LONG_DELAY >= LONG_SET_SPACING) are computed at time 0
         sim_start = float(self.registry.get('time', 0.0))
         window = self.place_window(state)
         # (build_env only defines the sets: they are computed by realize below)
@@ -542,7 +542,7 @@ class Verifier:
         (x_lo, x_hi), (y_lo, y_hi) = window
         coords = [np.asarray(c) for c in self.impl_long.grid.coordinate_vectors]
         log(f"Long v{version}",
-            f"window [{t_g:5.2f}, {t_g + self.HORIZON:5.2f}] s, x [{x_lo:5.2f}, {x_hi:5.2f}], "
+            f"window [{t_g:5.2f}, {t_g + self.LONG_HORIZON:5.2f}] s, x [{x_lo:5.2f}, {x_hi:5.2f}], "
             f"y [{y_lo:5.2f}, {y_hi:5.2f}] -> {self._target_name(env)}, "
             f"{'same window: previous solution reused' if reused else 'solved'} in {compute_end - compute_start:4.2f} s, "
             f"time-to-reach from vehicle {ttr[self.state_indices(state, coords)]:4.2f} s", sim_end)
@@ -564,26 +564,26 @@ class Verifier:
 
     def long_loop(self, t_ref):
         """
-        Background thread: long-horizon set j >= 1 covers [t_g, t_g + HORIZON] with t_g = t_ref + j*T_U.
-        Its computation starts at t_g - LONG_LEAD (simulation time), on the state at that
-        moment; it must be ready by t_g - T_DELAY, when the first short-horizon set that uses it
+        Background thread: long-horizon set j >= 1 covers [t_g, t_g + LONG_HORIZON] with t_g = t_ref + j*LONG_SET_SPACING.
+        Its computation starts at t_g - LONG_DELAY (simulation time), on the state at that
+        moment; it must be ready by t_g - SHORT_DELAY, when the first short-horizon set that uses it
         is computed. Long-horizon sets are only computed while a short-horizon window can still start after t_g.
         """
         j = 1
         try:
             # The schedule runs on simulation time, which starts with the first MPC step
             # (after long-horizon set 0 and the first short-horizon set). Wait for it, so that a long-horizon set whose
-            # tick is at the start (t_g - LONG_LEAD <= t_ref) is computed from the start of
+            # tick is at the start (t_g - LONG_DELAY <= t_ref) is computed from the start of
             # the run, not during the initialisation (where it would also slow down set 0).
             while self.registry.get('time') is None:
                 if self.stop_event.is_set():
                     return
                 tm.sleep(0.005)
             while not self.stop_event.is_set():
-                t_g = t_ref + j * self.LONG_UPDATE
-                if t_g > self.MISSION_TIME - self.T_PRED + 1e-9:
+                t_g = t_ref + j * self.LONG_SET_SPACING
+                if t_g > self.MISSION_TIME - self.SHORT_HORIZON + 1e-9:
                     break
-                t_start = t_g - self.LONG_LEAD
+                t_start = t_g - self.LONG_DELAY
                 while float(self.registry.get('time', 0.0)) < t_start - 1e-6:
                     if self.stop_event.is_set():
                         return
@@ -591,7 +591,7 @@ class Verifier:
                 now = float(self.registry.get('time', 0.0))
                 if now > t_start + 1e-6:
                     log(f"Long v{j}", f"WARNING: computation starts {now - t_start:4.2f} s after its "
-                                        f"tick ({t_start:.2f} s): previous long-horizon set longer than T_U", now)
+                                        f"tick ({t_start:.2f} s): previous long-horizon set longer than LONG_SET_SPACING", now)
                 g = self.solve_long(j, t_g, self.registry.get('state', self.registry['x0']))
                 with self.long_cond:
                     self.long_ready[j] = g
@@ -618,7 +618,7 @@ class Verifier:
                 return max(ready) if ready else None
             v = newest()
             if v != version:
-                covered = (self.long_t0 if v is None else self.long_ready[v]['t0']) + self.HORIZON
+                covered = (self.long_t0 if v is None else self.long_ready[v]['t0']) + self.LONG_HORIZON
                 now = float(self.registry.get('time', 0.0))
                 if t_end <= covered + 1e-9:
                     log("Verifier", f"WARNING: long-horizon set v{version} not ready, using "
@@ -660,7 +660,7 @@ class Verifier:
         def stats(a):
             return f"mean {a.mean():.3f}, min {a.min():.3f}, max {a.max():.3f}" if len(a) else "-"
 
-        rule(f"Short-horizon PDE summary - crop method: {self.CROP_METHOD}")
+        rule(f"Short-horizon PDE summary - crop method: {self.SHORT_CROP_METHOD}")
         print(f"  short-horizon sets           : {len(rows)} ({empty} empty, state outside the set in {outside})")
         print(f"  box size [% cells]           : {stats(pct)}")
         print(f"  PDE time [s]                 : {stats(pde[~jit])}  (without JIT compilation)")
@@ -670,9 +670,9 @@ class Verifier:
         print(f"  published late               : {int((late > 1e-6).sum())} of {len(rows)} sets "
               f"(max {late.max() if len(late) else 0.0:.2f} s after window start)")
         print(f"  long-horizon solves          : {len(g_times)}, {stats(np.array(g_times))} s")
-        g_late = [g for g in self.long_timeline[1:] if g['sim_time_end'] > g['t0'] - self.T_DELAY + 1e-6]
+        g_late = [g for g in self.long_timeline[1:] if g['sim_time_end'] > g['t0'] - self.SHORT_DELAY + 1e-6]
         print(f"  long-horizon sets late       : {len(g_late)} of {len(self.long_timeline) - 1} "
-              f"(ready after t0 - T_DELAY, when the first short-horizon set using them is computed)")
+              f"(ready after t0 - SHORT_DELAY, when the first short-horizon set using them is computed)")
         print(f"  per-set statistics           : {self.stats_path}")
         rule()
 
@@ -685,7 +685,7 @@ class Verifier:
     # (grid, solver, crop / uncrop of the arrays) is shared: see update_crop.
     # ------------------------------------------------------------------
 
-    CROP_METHODS = ('none', 'reach', 'zero_level')
+    SHORT_CROP_METHODS = ('none', 'reach', 'zero_level')
 
     def setup_crop(self, dynamics):
         """
@@ -695,8 +695,8 @@ class Verifier:
         the first time a shape appears and reused afterwards. 'reach' always has the same
         shape (one compilation), 'zero_level' keeps its size and only grows (see _keep_size).
         """
-        if self.CROP_METHOD not in self.CROP_METHODS:
-            raise ValueError(f"crop_method must be one of {self.CROP_METHODS}, got {self.CROP_METHOD!r}")
+        if self.SHORT_CROP_METHOD not in self.SHORT_CROP_METHODS:
+            raise ValueError(f"short_crop_method must be one of {self.SHORT_CROP_METHODS}, got {self.SHORT_CROP_METHOD!r}")
         self.crop_dynamics = dynamics
         self.crop_impls = {}     # box shape (n_x, n_y, n_yaw, n_vel) -> TVHJImpl
         self.impl_crop = None
@@ -705,9 +705,9 @@ class Verifier:
         self.crop_idx = [np.arange(len(c)) for c in self.coords]
 
         # 'reach': fixed number of cells per axis, from the worst-case motion in
-        # T = T_DELAY + T_PRED (independent of the state):
+        # T = SHORT_DELAY + SHORT_HORIZON (independent of the state):
         #   x, y: vmax * T     yaw: vmax * tan(steer_max) / L * T     vel: accel_max * T
-        T = self.T_DELAY + self.T_PRED
+        T = self.SHORT_DELAY + self.SHORT_HORIZON
         vmax = max(abs(b) for ax in self.AXES if ax['name'] == 'vel' for b in ax['bounds'])
         reach = {
             'x':   vmax * T,
@@ -720,15 +720,15 @@ class Verifier:
             name, N = ax['name'].lstrip('*'), len(self.coords[k])
             dx = self.coords[k][1] - self.coords[k][0]
             n = N
-            if name in self.CROP_AXES:
-                n = min(N, 2 * int(np.ceil(reach[name] / dx)) + 1 + 2 * self.CROP_MARGIN)
+            if name in self.SHORT_CROP_AXES:
+                n = min(N, 2 * int(np.ceil(reach[name] / dx)) + 1 + 2 * self.SHORT_CROP_MARGIN)
             self.reach_n.append(n)
 
     def crop_box(self, t_start, t_end, state):
         """Box of the short-horizon PDE for the window [t_start, t_end], with the configured method."""
-        if self.CROP_METHOD == 'reach':
+        if self.SHORT_CROP_METHOD == 'reach':
             return self._box_reach(state)
-        if self.CROP_METHOD == 'zero_level':
+        if self.SHORT_CROP_METHOD == 'zero_level':
             box = self._box_zero_level(t_start, t_end)
             return None if box is None else self._keep_size(box)
         return [(0, len(c)) for c in self.coords]          # 'none': whole window
@@ -760,7 +760,7 @@ class Verifier:
     def _box_reach(self, state):
         """
         'reach': box of fixed size (self.reach_n) centred on the current state: the
-        states the vehicle can reach in T_DELAY + T_PRED with worst-case speeds.
+        states the vehicle can reach in SHORT_DELAY + SHORT_HORIZON with worst-case speeds.
         Near the window edge the box is shifted inside, not shrunk.
         """
         center = self.state_indices(state)
@@ -785,13 +785,13 @@ class Verifier:
             V_short(tau, x) <= 0   =>   V_long(t_start + tau, x) <= 0
         i.e. the short-horizon set is contained in the union over [t_start, t_end] of the long-horizon zero
         sublevel sets. The PDE is then only solved on a box around that union, plus
-        CROP_MARGIN cells per side (spatial derivative stencil, numerical error on the level).
+        SHORT_CROP_MARGIN cells per side (spatial derivative stencil, numerical error on the level).
 
         Returns None if the union is empty (then the short-horizon set is empty too).
         """
         time_grid = np.array(self.impl.timeline)
-        t0 = float(np.clip(t_start - self.long_t0, 0.0, self.HORIZON))
-        t1 = float(np.clip(t_end - self.long_t0, 0.0, self.HORIZON))
+        t0 = float(np.clip(t_start - self.long_t0, 0.0, self.LONG_HORIZON))
+        t1 = float(np.clip(t_end - self.long_t0, 0.0, self.LONG_HORIZON))
         # long-horizon slices covering [t0, t1]: from the node at or before t0 to the node at or after t1
         i0 = max(0, int(np.searchsorted(time_grid, t0 + 1e-6, side='right')) - 1)
         i1 = min(len(time_grid) - 1, int(np.searchsorted(time_grid, t1 - 1e-6, side='left')))
@@ -800,14 +800,14 @@ class Verifier:
         if not inside.any():
             return None
 
-        m = self.CROP_MARGIN
+        m = self.SHORT_CROP_MARGIN
         spatial_axes = [ax for ax in self.AXES if ax['name'] != 't']
         box = []
         for k, ax in enumerate(spatial_axes):
             N = inside.shape[k]
             proj = inside.any(axis=tuple(a for a in range(inside.ndim) if a != k))
             nz = np.flatnonzero(proj)
-            if ax['name'].lstrip('*') not in self.CROP_AXES:
+            if ax['name'].lstrip('*') not in self.SHORT_CROP_AXES:
                 box.append((0, N))
             elif self.impl.axis_is_periodic(k + 1):
                 # smallest arc covering the set: complement of the largest gap between occupied cells
@@ -856,7 +856,7 @@ class Verifier:
         impl = self.crop_impls.get(shape)
         new = impl is None
         if new:
-            specs = [dict(name='t', bounds=[0.0, self.T_PRED], step=self.TIMESTEP)]
+            specs = [dict(name='t', bounds=[0.0, self.SHORT_HORIZON], step=self.TIMESTEP)]
             for k, ax in enumerate(spatial_axes):
                 spec = dict(ax, points=shape[k], bounds=[lo[k], hi[k]])
                 if shape[k] < len(self.coords[k]):
@@ -885,7 +885,7 @@ class Verifier:
 
     def place_window(self, state):
         """
-        Long-horizon window around `state`: WINDOW_BACK metres behind it along x (the vehicle
+        Long-horizon window around `state`: LONG_WINDOW_BACK metres behind it along x (the vehicle
         travels towards +x), centred on it along y, kept inside the map.
 
         The window is snapped to a lattice anchored at (X0, Y0) with the window
@@ -900,9 +900,9 @@ class Verifier:
             return origin + i0 * step, origin + (i0 + n - 1) * step
 
         nx, ny = self.impl_long.grid.shape[:2]
-        W, H = self.WINDOW_SIZE
+        W, H = self.LONG_WINDOW_SIZE
         dx, dy = W / (nx - 1), H / (ny - 1)   # exact (the jax grid spacings are float32)
-        x_lo, x_hi = place(float(state[0]) - self.WINDOW_BACK, self.X0, self.X0 + self.XW, nx, dx)
+        x_lo, x_hi = place(float(state[0]) - self.LONG_WINDOW_BACK, self.X0, self.X0 + self.XW, nx, dx)
         y_lo, y_hi = place(float(state[1]) - H / 2,            self.Y0, self.Y0 + self.YW, ny, dy)
         return ((x_lo, x_hi), (y_lo, y_hi))
 
@@ -931,7 +931,7 @@ class Verifier:
         Minimum time to reach the goal from every grid state, shape (x, y, yaw, vel).
 
         out1 is a backward reachable set: at time t_g of the long-horizon set the remaining budget
-        is HORIZON - t_g, and the sets grow backward in time. The last time index
+        is LONG_HORIZON - t_g, and the sets grow backward in time. The last time index
         where a state is inside the set gives its minimum time-to-go (same idea as
         the old crop_to_t_max, applied to the whole grid at once).
         States that never reach the goal (e.g. inside obstacles) get the full horizon.
@@ -966,25 +966,25 @@ class Verifier:
         return float(np.asarray(out2)[(0, *self.state_indices(state))])
 
     def get_long_tube_short(self, out1_long, t_start: float):
-        """Long-horizon set over the short-horizon window [t_start, t_start + T_PRED], on the time axis of the window:
+        """Long-horizon set over the short-horizon window [t_start, t_start + SHORT_HORIZON], on the time axis of the window:
         index i <- nearest long-horizon slice at t_start + t_i (clipped to the long horizon).
         Shape (nt_short, x, y, yaw, vel)."""
         t_glob = np.asarray(self.impl.timeline)
-        t_loc = np.clip(t_start - self.long_t0 + np.asarray(self.impl_short.timeline), 0.0, self.HORIZON)
+        t_loc = np.clip(t_start - self.long_t0 + np.asarray(self.impl_short.timeline), 0.0, self.LONG_HORIZON)
         idx = np.abs(t_glob[None, :] - t_loc[:, None]).argmin(axis=1)
         return np.asarray(out1_long)[idx]
 
     def build_short_phi(self, t_start: float):
-        """Phi_short(t) = Phi_long(t) minus the moving obstacles, over [t_start, t_start + T_PRED]."""
+        """Phi_short(t) = Phi_long(t) minus the moving obstacles, over [t_start, t_start + SHORT_HORIZON]."""
         tube = self.get_long_tube_short(self.out1, t_start)
-        moving = self.build_moving_object_short(t_start, self.T_PRED)
+        moving = self.build_moving_object_short(t_start, self.SHORT_HORIZON)
         return Inter(ImplicitSet(lambda impl: tube), Compl(moving))
 
     def get_short_terminal_target(self, out1_long, t_sim: float):
         """Terminal target for the short-horizon problem: long-horizon set sliced at simulation time t_sim,
         united with the current long-horizon target (band on the window edge or final goal)."""
-        # out1 covers [long_t0, long_t0 + HORIZON]; past its end, use the last slice
-        t_target = float(np.clip(t_sim - self.long_t0, 0.0, self.HORIZON))
+        # out1 covers [long_t0, long_t0 + LONG_HORIZON]; past its end, use the last slice
+        t_target = float(np.clip(t_sim - self.long_t0, 0.0, self.LONG_HORIZON))
 
         time_grid = np.array(self.impl.timeline)
         idx_target = int(np.argmin(np.abs(time_grid - t_target)))

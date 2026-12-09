@@ -70,8 +70,6 @@ class Controller:
         self.safety_margin = self.config['controller']['safety_margin']
         self.safety_slack_l1 = self.config['controller']['safety_slack_l1']
         self.safety_slack_l2 = self.config['controller']['safety_slack_l2']
-        # 'state': V_l at the full state, 'min': min over (yaw, vel) (see config.SAFETY_V_MODE)
-        self.safety_v_mode = self.config['controller'].get('safety_v_mode', 'state')
 
         # Model parameters
         self.L = self.config['wheelbase']   # Wheelbase length (m)
@@ -274,7 +272,7 @@ class Controller:
         ttr = np.asarray(ttr)
         # Time-invariant map: two identical time slices let _query_vf interpolate it.
         self.ttr_vf = np.stack([ttr, ttr])
-        self.ttr_time_grid = np.array([0.0, self.config['verifier']['horizon']])
+        self.ttr_time_grid = np.array([0.0, self.config['verifier']['long_horizon']])
         # the window of every version is recorded in the long-horizon timeline
         window = next((g['window'] for g in self.registry.get('verifier.long_timeline', [])
                        if g['version'] == version), pinfo['window'])
@@ -311,13 +309,6 @@ class Controller:
                 self.current_loaded_set_name = current_set_name
                 self.latest_info = dict(info)
                 self.latest_vf = self.registry[current_set_name + '.vf']
-                # full 4D set, for V at the vehicle's own (yaw, vel) (diagnostic only)
-                self.latest_vf_full = self.latest_vf
-                if self.safety_v_mode == 'min':
-                    # same as the TTR map: only depends on (t, x, y). Kept on the full
-                    # grid shape so the interpolation and the surrogate are unchanged.
-                    vf = np.asarray(self.latest_vf)
-                    self.latest_vf = vf.min(axis=(3, 4), keepdims=True) * np.ones_like(vf)
                 self.vf_grids = self._window_grids(info.get('window'))
 
                 HJ_NT = self.latest_vf.shape[0]
@@ -425,12 +416,8 @@ class Controller:
         return self.evaluate_real_cost(time, state)
 
     def evaluate_state_cost(self, time, state):
-        """V of the active set at the vehicle's own (yaw, vel), not the min over them.
-        Same as evaluate_real_cost when SAFETY_V_MODE = 'state'."""
-        t_pts = np.array([time])
-        x_pts = np.array(state, dtype=float).reshape(1, NX)
-        return float(self._query_vf(t_pts, x_pts, vf=self.latest_vf_full,
-                                    time_grid=self.vf_time_grid, grids=self.vf_grids)[0])
+        """V of the active set at the vehicle's full state (same as evaluate_real_cost)."""
+        return self.evaluate_real_cost(time, state)
 
     def compute_control(self, time, state):
 
