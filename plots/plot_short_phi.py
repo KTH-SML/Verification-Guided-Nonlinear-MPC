@@ -2,7 +2,7 @@
 3D figure of a short-horizon set Phi_k derived from the first long-horizon set (long-horizon set v0), with the
 moving obstacles that cross the road during its window.
 
-Short-horizon set k covers [k*T_L, k*T_L + HJ_PREDICTION] (absolute simulation time) and is computed
+Short-horizon set k covers [k*SHORT_SET_SPACING, k*SHORT_SET_SPACING + SHORT_HORIZON] (absolute simulation time) and is computed
 as in Verifier.run(): safe region = static safe region minus the moving obstacles of the
 window, terminal target = long-horizon set v0 sliced at the end of the window (united with the long-horizon
 target). It is solved on the whole long-horizon window (crop 'none': the crop methods only restrict
@@ -53,12 +53,12 @@ def compute_short(k, long0):
     ver.target = ver.env['target_loc']
     ver.out1 = long0['out1']
 
-    t_start = k * ver.SHORT_PERIOD
-    t_end = t_start + ver.T_PRED
-    if t_end > ver.HORIZON + 1e-9:
+    t_start = k * ver.SHORT_SET_SPACING
+    t_end = t_start + ver.SHORT_HORIZON
+    if t_end > ver.LONG_HORIZON + 1e-9:
         raise ValueError(f"short-horizon window [{t_start}, {t_end}] s ends past the horizon of long-horizon set v0")
 
-    moving = ver.build_moving_object_short(t_start, ver.T_PRED)
+    moving = ver.build_moving_object_short(t_start, ver.SHORT_HORIZON)
     safe = Inter(ver.env['safe_region'], Compl(moving))
     target = ver.get_short_terminal_target(ver.out1, t_end)
     task = UNTIL(Set(safe(ver.impl_short)), Set(target(ver.impl_short)))
@@ -116,7 +116,7 @@ def moving_obstacle_solids(t0, t1, window, n=80):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--k', type=int, default=1, help="short-horizon set index (window [k*T_L, k*T_L + T_PRED])")
+    p.add_argument('--k', type=int, default=1, help="short-horizon set index (window [k*SHORT_SET_SPACING, k*SHORT_SET_SPACING + SHORT_HORIZON])")
     p.add_argument('--proj', choices=('min', 'slice'), default='min',
                    help="min: min over (yaw, vel); slice: Phi at fixed --yaw, --vel")
     p.add_argument('--yaw', type=float, default=None, help="yaw [rad] for --proj slice (default: X_INIT)")
@@ -209,7 +209,7 @@ def main():
         scene=dict(
             xaxis=dict(axis, linecolor='#1f92e4', linewidth=20, title=dict(text='<i>x</i> [m]', font=tfont), range=[wx0, wx1]),
             yaxis=dict(axis, linecolor='#1f92e4', linewidth=20, title=dict(text='<i>y</i> [m]', font=tfont), tickvals=[0, 2, 4, 6], range=[wy0, wy1]),
-            zaxis=dict(axis, title=dict(text='<i>t</i> [s]', font=tfont), range=[0, config.HJ_HORIZON]),   # same as the long-horizon figure
+            zaxis=dict(axis, title=dict(text='<i>t</i> [s]', font=tfont), range=[0, config.LONG_HORIZON]),   # same as the long-horizon figure
             aspectmode='manual', aspectratio=ar,
             camera=dict(eye=dict(zip('xyz', args.eye)), center=dict(x=0.05, y=0, z=-0.3)),
         ),

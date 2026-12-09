@@ -55,7 +55,7 @@ class Run:
         self.n = min(len(self.path), len(self.used))
         self.root = root
         self.dt_hj = self.cfg['verifier']['timestep']
-        self.horizon = self.cfg['verifier']['horizon']
+        self.horizon = self.cfg['verifier']['long_horizon']
         self.nx, self.ny = [a['points'] for a in self.cfg['verifier']['axes'] if a['name'] in ('x', 'y')]
         self._xy = {}
 
@@ -223,7 +223,7 @@ if __name__ == "__main__":
 
     run = Run(a.data, a.root)
     if a.list:
-        w, h = run.cfg['verifier']['window_size']
+        w, h = run.cfg['verifier']['long_window_size']
         print_table(run, a.v_tol, (w / (run.nx - 1)) * (h / (run.ny - 1)))
     else:
         times = a.times or auto_times(run, a.v_tol)

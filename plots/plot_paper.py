@@ -49,13 +49,12 @@ def tint(hex_color, a=0.28):
 # ----------------------------------------------------------------------
 def plot_value(data, out, width=7.0, height=2.0, fs=10):
     dt = data['config']['controller']['timestep']
-    # V of the active short-horizon set at the vehicle's full state (x, y, yaw, vel), whatever
-    # SAFETY_V_MODE the MPC constraint uses. Runs saved before 'state_cost' was recorded
-    # only have the value used by the MPC ('real_cost').
+    # V of the active short-horizon set at the vehicle's full state (x, y, yaw, vel).
+    # Runs saved before 'state_cost' was recorded only have 'real_cost'.
     V = np.asarray(data.get('state_cost', []), dtype=float)
     if len(V) == 0:
         print("WARNING: no 'state_cost' in the run data (older run): plotting the value used "
-              "by the MPC ('real_cost'), which is the min over (yaw, vel) in 'min' mode")
+              "by the MPC ('real_cost')")
         V = np.asarray(data['real_cost'], dtype=float)
     t = np.arange(len(V)) * dt
     done = data.get('mission_done')
@@ -104,7 +103,7 @@ def _rows(items):
 
 def plot_schedule(data, out, t_max=10.0, width=7.0, fs=8):
     cfg = data['config']
-    H_LONG = cfg['verifier']['horizon']
+    H_LONG = cfg['verifier']['long_horizon']
     gtl = [g for g in data['long_timeline'] if g.get('sim_time_start', g['t0']) < t_max]
     ltl = [e for e in data['short_timeline']
            if e.get('sim_start', e['interval'][0]) < t_max]

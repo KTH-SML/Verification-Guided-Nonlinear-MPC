@@ -35,7 +35,7 @@ class Animation:
         self.VEHICLE = self.config.get('vehicle')
         # Size of the drawn glyphs (arrows, zoom), relative to the 1:10 corridor
         self.SCALE = self.config['wheelbase'] / 0.32
-        self.T_PRED = self.config['verifier']['t_prediction']
+        self.SHORT_HORIZON = self.config['verifier']['short_horizon']
 
     @staticmethod
     def _wrap_yaw(yaw):
@@ -726,7 +726,7 @@ class Animation:
 
         Lanes (top to bottom)
             Long-horizon loop   compute   when each long-horizon window was computed (labelled vN)
-                          horizons  the time interval each long-horizon set covers, [t0, t0 + HJ_HORIZON],
+                          horizons  the time interval each long-horizon set covers, [t0, t0 + LONG_HORIZON],
                                     with its spatial window and target
             Short-horizon loop    compute   when each short-horizon set was computed (labelled sN)
                           horizons  the time interval each short-horizon set covers
@@ -770,9 +770,9 @@ class Animation:
             t_end = min(t_end, done['time'])
         t_max = max(t_end, max(e['interval'][1] for e in vtl))
 
-        H_LONG = self.config['verifier']['horizon']
+        H_LONG = self.config['verifier']['long_horizon']
 
-        # Long-horizon sets overlap by more than two at a time when HJ_HORIZON > 2 * the update
+        # Long-horizon sets overlap by more than two at a time when LONG_HORIZON > 2 * the update
         # period: each one goes on the first sub-row that is free at its start.
         g_row, row_end = [], []
         for g in gtl:
@@ -902,7 +902,7 @@ class Animation:
             return f"mean {np.mean(d):.2f} s, max {np.max(d):.2f} s" if d else "n/a"
         # overlap of consecutive long-horizon sets vs the time span of one short-horizon set
         overlaps = [g['t0'] + H_LONG - n['t0'] for g, n in zip(gtl, gtl[1:])]
-        short_span = self.config['verifier'].get('t_delay', 0.0) + self.T_PRED
+        short_span = self.config['verifier']['short_delay'] + self.SHORT_HORIZON
         overlap_txt = (f"min long-horizon overlap {min(overlaps):.2f} s (short-horizon set needs {short_span:.2f} s)"
                        if overlaps else "")
         summary = (f"{len(gtl)} long-horizon windows (compute {stats(gtl, 'compute_start', 'compute_end')})   ·   "

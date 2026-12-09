@@ -137,32 +137,27 @@ files. Without it, they still save an interactive HTML file.
 ## Running a simulation
 
 ```bash
-python3 runtime.py                       # urban road scenario (default)
+python3 runtime.py                       # task_spec scenario (default)
+SCENARIO=urban_road python3 runtime.py   # urban road scenario
 SCENARIO=corridor python3 runtime.py     # small-scale corridor scenario
-SCENARIO=roundabout python3 runtime.py   # roundabout scenario
-SCENARIO=task_spec python3 runtime.py    # map exported by task_spec (CommonRoad lanelets)
 TASK_SPEC=path/to/set.json SCENARIO=task_spec python3 runtime.py   # another exported map
 ```
 
-Four scenarios are defined in `config.py`:
+Three scenarios are defined in `config.py`:
 
 - `urban_road`: a full-size car on a 120 m two-lane road. Static blockages force lane
   changes, and road users cross the road: two cars, a pedestrian and a tram.
 - `corridor`: a 1:10 scale vehicle in a corridor with a slalom of blocks and one moving box.
-- `roundabout`: the same car enters a single-lane roundabout from the west and leaves it to
-  the east. Three other cars drive around the roundabout and pass in front of the entry:
-  the gap between the first two is too short, so the car has to wait and enter in the
-  gap before the third one. A one-way rule forbids driving clockwise in the ring. The long-horizon window covers the whole roundabout and does not move.
 - `task_spec`: the same car on a real map, read from a JSON file exported by `task_spec/`
   (default `task_spec/set_ESP_Toledo-22_1_T-1.json`: the ESP_Toledo-22_1_T-1 two-lane
   roundabout from the CommonRoad scenario database, from the north-west entry to the
   south-west exit). The safe region is the union of the lanelets from which the goal can be
   reached (outside them is unsafe). Map, start and goal come from the file; no obstacles.
-  The long-horizon window (`WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
+  The long-horizon window (`LONG_WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
   long-horizon set) moves with the car; its target is the lanelet of the set in the window
   with the fewest steps to the goal, only its last `LONG_TARGET_LENGTH` (5 m) inside the
   window, so every target has the same size; on the goal lanelet (0 steps) the car has to
-  stop. `WINDOW_SIZE = None`: the window is the whole map (12.7 M cells with the default
+  stop. `LONG_WINDOW_SIZE = None`: the window is the whole map (12.7 M cells with the default
   file, about 8 GB per set). Only the rear axle is kept inside the lanelets, and there is
   no driving direction yet.
 
@@ -172,11 +167,10 @@ Four scenarios are defined in `config.py`:
 
 The main options are in `config.py`. Among them:
 
-- `HJ_CROP_METHOD`: spatial crop of the short-horizon PDE (`'none'`, `'reach'` or
+- `SHORT_CROP_METHOD`: spatial crop of the short-horizon PDE (`'none'`, `'reach'` or
   `'zero_level'`)
-- `HJ_PREDICTION`, `HJ_DELAY`, `HJ_SHORT_PERIOD`: short-horizon schedule
-- `HJ_HORIZON`, `LONG_UPDATE`, `LONG_LEAD`: long-horizon schedule
-- `SAFETY_V_MODE`: value function used in the MPC constraint
+- `SHORT_HORIZON`, `SHORT_DELAY`, `SHORT_SET_SPACING`: short-horizon schedule
+- `LONG_HORIZON`, `LONG_SET_SPACING`, `LONG_DELAY`: long-horizon schedule
 
 The comments in `config.py` give the timing requirements these values must satisfy.
 
