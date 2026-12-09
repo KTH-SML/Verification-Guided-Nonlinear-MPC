@@ -39,8 +39,8 @@ if PYSPECT_SRC and PYSPECT_SRC not in sys.path:
 from pyspect import *  # noqa: E402,F403
 
 import config  # noqa: E402
-from obstacles import is_rect  # noqa: E402
-from verifier import Verifier  # noqa: E402
+from verifier.obstacles import is_rect  # noqa: E402
+from verifier.verifier import Verifier  # noqa: E402
 
 OUT_DIR = os.path.join("results", "paper")
 

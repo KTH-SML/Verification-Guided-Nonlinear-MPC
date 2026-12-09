@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from matplotlib.path import Path as MplPath
 
-TASK_SPEC = Path(__file__).parent / 'task_spec' / 'set_ESP_Toledo-22_1_T-1.json'
+TASK_SPEC = Path(__file__).parent.parent / 'task_spec' / 'set_ESP_Toledo-22_1_T-1.json'
 
 
 def load_task_spec(path=TASK_SPEC):

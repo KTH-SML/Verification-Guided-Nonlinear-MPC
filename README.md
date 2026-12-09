@@ -23,18 +23,20 @@ generated with [acados](https://github.com/acados/acados).
 
 ## Repository structure
 
-| File | Content |
+| File / folder | Content |
 | --- | --- |
 | `runtime.py` | Entry point. Starts the verifier, controller and animation as separate processes that share a registry |
 | `config.py` | All parameters: scenario, HJ grid and schedule, cropping, MPC weights and limits |
-| `verifier.py` | Online HJ reachability: long- and short-horizon sets, schedule, spatial/time cropping |
-| `controller.py` | Nonlinear MPC (acados) with the HJ safety constraint |
-| `obstacles.py` | Static and moving obstacles, and the vehicle footprint (shared by the verifier and the animation) |
-| `animation.py` | Closed-loop animation, timeline plot, and run data saved for the figures |
-| `urban_scene.py` | Top-view drawing of the urban road scenario |
 | `log.py` | Console logging shared by all processes |
+| `verifier/verifier.py` | Online HJ reachability: long- and short-horizon sets, schedule, spatial/time cropping |
+| `verifier/obstacles.py` | Static and moving obstacles, and the vehicle footprint (shared by the verifier and the animation) |
+| `verifier/corridor.py` | Map exported by `task_spec/`: safe region (lanelets), goal, route length |
+| `controller/controller.py` | Nonlinear MPC (acados) with the HJ safety constraint |
+| `visualization/animation.py` | Closed-loop animation, timeline plot, and run data saved for the figures |
+| `visualization/urban_scene.py` | Top-view drawing of the urban road scenario |
 | `plots/` | Scripts that generate the figures of the paper (see [Figures](#figures)) |
-| `TTR.ipynb`, `map.ipynb`, `dynamic.ipynb` | Exploration notebooks (scenario figures, time-to-reach maps, set computation) |
+| `notebooks/` | Exploration notebooks: `TTR.ipynb`, `map.ipynb`, `dynamic.ipynb` (scenario figures, time-to-reach maps, set computation) |
+| `task_spec/` | Task specification from CommonRoad lanelets: export of the map used by `SCENARIO=task_spec` |
 
 ## Installation
 

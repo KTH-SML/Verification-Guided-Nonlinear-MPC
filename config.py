@@ -1,7 +1,7 @@
 import os
 from math import ceil, pi
 
-from corridor import load_task_spec, route_length
+from verifier.corridor import load_task_spec, route_length
 
 
 # ------------------------------------------------------------------

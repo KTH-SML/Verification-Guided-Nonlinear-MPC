@@ -10,7 +10,7 @@ from matplotlib.patches import Rectangle, FancyBboxPatch, Circle, Ellipse, Polyg
 from matplotlib.lines import Line2D
 
 import config
-from obstacles import crossing_events
+from verifier.obstacles import crossing_events
 
 # Configuration of the urban scenario (same values the simulation uses)
 _reg = {}

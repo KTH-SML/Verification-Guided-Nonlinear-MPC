@@ -9,8 +9,8 @@ import shutil
 
 from tqdm import tqdm
 
-from controller import Controller
-from obstacles import obstacle_polygons, static_polygon
+from controller.controller import Controller
+from verifier.obstacles import obstacle_polygons, static_polygon
 from log import log
 
 class Animation:
