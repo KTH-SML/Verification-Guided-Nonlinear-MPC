@@ -17,7 +17,7 @@ from pyspect.systems.hj_reachability.bicycle4d import Bicycle4D
 
 import jax
 
-from corridor import corridor_value, goal_polygons, load_task_spec, polygons_value
+from corridor import corridor_value, lanelet_piece_value, load_task_spec
 from obstacles import (crossing_events, footprint_extents, is_rect, follows_path, path_interval,
                        path_disks, disk_value, rect_outside_disk_value)
 from log import log, rule
@@ -99,14 +99,19 @@ class Verifier:
 
         self.OBSTACLES = cfg['obstacles']
         # Map exported by task_spec (JSON): corridor (union of the lanelets of the set, outside
-        # is unsafe) and goal lanelets. None for the other scenarios.
+        # is unsafe), and every lanelet of the set with its steps to the goal, polygon and
+        # centre line (long-horizon targets, see _step_target). None for the other scenarios.
         self.TASK_SPEC = None
         if cfg.get('task_spec'):
             spec = load_task_spec(cfg['task_spec'])
             self.TASK_SPEC = dict(path=cfg['task_spec'],
                                   exterior=spec['corridor']['exterior'],
                                   holes=spec['corridor']['holes'],
-                                  goal=goal_polygons(spec))
+                                  lanelets=sorted((dict(id=l['id'], steps=l['steps'],
+                                                        polygon=np.asarray(l['polygon'], dtype=float),
+                                                        centre=np.asarray(l['center'], dtype=float))
+                                                   for l in spec['lanelets']),
+                                                  key=lambda l: l['steps']))
         self.DYN_OBS = cfg['dynamic_obstacles']
         # Body of the vehicle (None length: point vehicle, obstacles not inflated)
         self.VEHICLE = cfg.get('vehicle')
@@ -129,6 +134,9 @@ class Verifier:
         self.LONG_UPDATE = cfg['verifier']['long_update']
         self.LONG_TARGET_DEPTH = cfg['verifier']['long_target_depth']
         self.LONG_TARGET_Y = cfg['verifier'].get('long_target_y')   # (y_lo, y_hi) or None
+        # task_spec map: length of the target piece of lanelet (same for every lanelet, see
+        # _step_target)
+        self.LONG_TARGET_LENGTH = cfg['verifier'].get('long_target_length') or 5.0
         # Reuse the previous long-horizon solution when the window has not moved (see solve_long)
         self.LONG_REUSE = cfg['verifier'].get('long_reuse', False)
         self._long_cache = None
@@ -477,15 +485,18 @@ class Verifier:
         # short-horizon set (v0, and v1 if LONG_LEAD >= LONG_UPDATE) are computed at time 0
         sim_start = float(self.registry.get('time', 0.0))
         window = self.place_window(state)
-        reused = self.LONG_REUSE and self._long_cache is not None and self._long_cache[0] == window
+        # (build_env only defines the sets: they are computed by realize below)
+        env = self.build_env(window)
+        key = (window, env['target_rect'])
+        reused = self.LONG_REUSE and self._long_cache is not None and self._long_cache[0] == key
         if reused:
-            # Same window: the long-horizon problem (static obstacles, target, horizon) is the
-            # same as the previous one, and so is its solution (only its start time t_g differs)
+            # Same window and target: the long-horizon problem (static obstacles, target,
+            # horizon) is the same as the previous one, and so is its solution (only its start
+            # time t_g differs)
             _, env, out1, ttr = self._long_cache
         else:
             self._move_window(self.impl_long, window)
 
-            env = self.build_env(window)
             task_long = UNTIL(env['safe_region'], env['target_loc'])
             out1 = np.asarray(TLT.construct(task_long).realize(self.impl_long))
 
@@ -494,7 +505,7 @@ class Verifier:
             # yaw and vel, i.e. it only depends on the position (x, y).
             ttr = self.time_to_reach(out1)
             ttr = ttr.min(axis=(2, 3), keepdims=True) * np.ones_like(ttr)
-            self._long_cache = (window, env, out1, ttr)
+            self._long_cache = (key, env, out1, ttr)
         # One key per version, so the map is always read with its own window. The controller
         # uses the version its short-horizon set was derived from, which may lag one or two behind.
         # Yaw is periodic on the hj grid (N nodes at -pi + k*2pi/N, +pi excluded), so
@@ -518,6 +529,8 @@ class Verifier:
             reused=reused,
             xy_path=xy_path,
             target=env['target_rect'],
+            # task_spec map: grid nodes (x, y) of the window in the target (animation)
+            target_mask=(env['target_lanelets'] or {}).get('mask'),
             target_is_goal=env['target_is_goal'],
             compute_start=compute_start,
             compute_end=compute_end,
@@ -530,7 +543,7 @@ class Verifier:
         coords = [np.asarray(c) for c in self.impl_long.grid.coordinate_vectors]
         log(f"Long v{version}",
             f"window [{t_g:5.2f}, {t_g + self.HORIZON:5.2f}] s, x [{x_lo:5.2f}, {x_hi:5.2f}], "
-            f"y [{y_lo:5.2f}, {y_hi:5.2f}] -> {'GOAL' if env['target_is_goal'] else 'band'}, "
+            f"y [{y_lo:5.2f}, {y_hi:5.2f}] -> {self._target_name(env)}, "
             f"{'same window: previous solution reused' if reused else 'solved'} in {compute_end - compute_start:4.2f} s, "
             f"time-to-reach from vehicle {ttr[self.state_indices(state, coords)]:4.2f} s", sim_end)
 
@@ -999,7 +1012,9 @@ class Verifier:
             LONG_TARGET_DEPTH along the right edge of the window (direction of travel),
             outside the obstacles, restricted to LONG_TARGET_Y (e.g. the right lane). If a
             static obstacle covers that band, the band uses the whole window height.
-            With a task_spec map, the final goal is the goal lanelet polygons, stopped.
+            With a task_spec map, the target is always the lanelets of the set in the window
+            with the fewest steps to the goal, only the last LONG_TARGET_LENGTH metres of
+            them inside the window (see _step_target): stopped with 0 steps (the goal).
         """
         (x_lo, x_hi), (y_lo, y_hi) = window
 
@@ -1020,16 +1035,26 @@ class Verifier:
                 impl.axis_vec('x'), impl.axis_vec('y'), spec['exterior'], spec['holes']))
             safe_region = Inter(safe_region, corridor)
 
+        target_lanelets = None   # task_spec map: target lanelet pieces (logs)
         gx, gy, gw, gh = self.GOAL
         target_is_goal = bx[0] <= gx and gx + gw <= bx[1] and by[0] <= gy and gy + gh <= by[1]
-        if target_is_goal:
+        if spec is not None:
+            # task_spec map: the lanelets of the set in the window with the fewest steps to the
+            # goal, only their last LONG_TARGET_LENGTH metres inside the window. 0 steps: the
+            # goal lanelets, stopped; otherwise an intermediate target, any speed.
+            steps, pieces, target_rect, target_mask = self._step_target(window)
+            target_loc = Inter(ImplicitSet(lambda impl: np.min([lanelet_piece_value(
+                impl.axis_vec('x'), impl.axis_vec('y'), l['polygon'], l['centre'], s0, s1)
+                for l, s0, s1 in pieces], axis=0)), safe_region)
+            target_is_goal = steps == 0
+            if target_is_goal:
+                # (vel <= 1e-3 keeps only the vel = 0 grid nodes)
+                target_loc = Inter(target_loc, BoundedSet(vel=(..., 1e-3)))
+            target_lanelets = dict(steps=steps, pieces=[(l['id'], s0, s1) for l, s0, s1 in pieces],
+                                   mask=target_mask)
+        elif target_is_goal:
             # final goal: inside the box and stopped (vel <= 1e-3 keeps only the vel = 0 grid nodes)
             target_loc = BoundedSet(x=(gx, gx + gw), y=(gy, gy + gh), vel=(..., 1e-3))
-            if spec is not None:
-                # task_spec map: the goal lanelets themselves (GOAL is their bounding box)
-                goal_lanelets = ImplicitSet(lambda impl: polygons_value(
-                    impl.axis_vec('x'), impl.axis_vec('y'), spec['goal']))
-                target_loc = Inter(goal_lanelets, BoundedSet(vel=(..., 1e-3)))
             target_rect = tuple(self.GOAL)
         else:
             band_x = (max(x_hi - self.LONG_TARGET_DEPTH, bx[0]), bx[1])
@@ -1043,9 +1068,75 @@ class Verifier:
             target_loc = Inter(BoundedSet(x=band_x, y=band_y), safe_region)
             target_rect = (band_x[0], band_y[0], band_x[1] - band_x[0], band_y[1] - band_y[0])
 
-        # target_rect / target_is_goal: only for logging and animation
+        # target_rect / target_is_goal / target_lanelets: only for logging and animation
         return dict(safe_region=safe_region, target_loc=target_loc,
-                    target_rect=target_rect, target_is_goal=target_is_goal)
+                    target_rect=target_rect, target_is_goal=target_is_goal,
+                    target_lanelets=target_lanelets)
+
+    def _step_target(self, window, sample=0.25):
+        """
+        Target of a long-horizon window on a task_spec map: the lanelets of the set with the
+        fewest steps to the goal that have a piece of LONG_TARGET_LENGTH metres of centre line
+        inside the window (all of them in case of a tie, e.g. both lanes of a ring).
+
+        Piece: the last LONG_TARGET_LENGTH metres (driving direction) of the last part of the
+        centre line inside the window, 2 cells away from its edges. A shorter part inside
+        the window (lanelet cut by the window edge, or a short connector lanelet) is not a
+        target, so the target always has the same size; only a goal lanelet shorter than
+        that, completely inside, is taken whole.
+        Returns (steps, [(lanelet, s_from, s_to)], rect, mask): mask = grid nodes (x, y) of the
+        window in the pieces, rect = their bounding box (logs and animation).
+        """
+        (x_lo, x_hi), (y_lo, y_hi) = window
+        nx = self.impl_long.grid.shape[0]
+        m = 2 * (x_hi - x_lo) / (nx - 1)
+        length = self.LONG_TARGET_LENGTH
+        best, pieces = None, []
+        for l in self.TASK_SPEC['lanelets']:                     # sorted by steps
+            if best is not None and l['steps'] > best:
+                break
+            c = l['centre']
+            arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))])
+            s = np.linspace(0.0, arc[-1], max(2, int(np.ceil(arc[-1] / sample)) + 1))
+            px, py = np.interp(s, arc, c[:, 0]), np.interp(s, arc, c[:, 1])
+            inside = (x_lo + m <= px) & (px <= x_hi - m) & (y_lo + m <= py) & (py <= y_hi - m)
+            if not inside.any():
+                continue
+            last = np.flatnonzero(inside)[-1]                     # end of the last part inside
+            first = last
+            while first > 0 and inside[first - 1]:
+                first -= 1
+            if l['steps'] == 0 and inside.all() and arc[-1] <= length:
+                s0, s1 = 0.0, arc[-1]                            # whole (short) goal lanelet
+            elif s[last] - s[first] >= length - 1e-9:
+                s0, s1 = s[last] - length, s[last]
+            else:
+                continue
+            best = l['steps']
+            pieces.append((l, s0, s1))
+        if best is None:
+            raise ValueError(f'no lanelet of the task_spec set has {length} m inside the window {window}')
+        ny = self.impl_long.grid.shape[1]
+        x = np.linspace(x_lo, x_hi, nx)[:, None]
+        y = np.linspace(y_lo, y_hi, ny)[None, :]
+        mask = np.min([lanelet_piece_value(x, y, l['polygon'], l['centre'], s0, s1)
+                       for l, s0, s1 in pieces], axis=0) <= 0
+        ix, iy = np.nonzero(mask)
+        if ix.size == 0:
+            raise ValueError(f'the target pieces {[(l["id"], s0, s1) for l, s0, s1 in pieces]} '
+                             f'have no grid node in the window {window}')
+        x0, x1, y0, y1 = x[ix, 0].min(), x[ix, 0].max(), y[0, iy].min(), y[0, iy].max()
+        return best, pieces, (x0, y0, x1 - x0, y1 - y0), mask
+
+    @staticmethod
+    def _target_name(env):
+        """Target of a long-horizon window, for the logs."""
+        if env.get('target_lanelets'):
+            t = env['target_lanelets']
+            where = ', '.join(f"{i} [{s0:.1f}, {s1:.1f}] m" for i, s0, s1 in t['pieces'])
+            return ('GOAL ' if env['target_is_goal'] else '') + \
+                f"lanelets {where} ({t['steps']} steps to the goal)"
+        return 'GOAL' if env['target_is_goal'] else 'band'
 
     def _band_blocked(self, band_x, band_y, min_free=1.0):
         """True if static obstacles, enlarged by the vehicle length in x (the body around the

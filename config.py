@@ -364,33 +364,46 @@ elif SCENARIO == 'task_spec':
     _spec = load_task_spec(TASK_SPEC)
 
     # Map: the bounding box of the corridor plus MAP_MARGIN on every side (the corridor
-    # edge is not on the grid edge). The long-horizon window is the whole map: it never
-    # moves and its target is always GOAL (WINDOW_BACK, LONG_TARGET_DEPTH not used).
+    # edge is not on the grid edge).
+    # Long-horizon window: WINDOW_SIZE = None -> the whole map: it never moves and its target
+    # is always GOAL. (W, H) in m -> a window of that size placed around the vehicle
+    # (WINDOW_BACK metres behind it along x, centred along y: verifier.place_window).
+    # Target (any window): the lanelets of the set in the window with the fewest steps to
+    # the goal, only the last LONG_TARGET_LENGTH metres of them inside the window; stopped
+    # with 0 steps (verifier._step_target). LONG_TARGET_DEPTH and LONG_TARGET_Y are not used.
+    WINDOW_SIZE = (40.0, 40.0)   # m (about 0.8 GB per long-horizon set: fits a 12 GB GPU)
     MAP_MARGIN = 2.0    # m
     GRID_STEP  = 0.6    # m in x and y (0.8 m is too coarse around a ring: see 'roundabout')
     X0, Y0 = -MAP_MARGIN, -MAP_MARGIN
     _nx = ceil((_spec['size'][0] + 2 * MAP_MARGIN) / GRID_STEP) + 1
     _ny = ceil((_spec['size'][1] + 2 * MAP_MARGIN) / GRID_STEP) + 1
     XW, YW = round((_nx - 1) * GRID_STEP, 6), round((_ny - 1) * GRID_STEP, 6)
-    WINDOW_W, WINDOW_H  = XW, YW
+    if WINDOW_SIZE is not None:
+        # window grid with the same step, never larger than the map
+        _nx = min(_nx, ceil(WINDOW_SIZE[0] / GRID_STEP) + 1)
+        _ny = min(_ny, ceil(WINDOW_SIZE[1] / GRID_STEP) + 1)
+    WINDOW_W, WINDOW_H  = round((_nx - 1) * GRID_STEP, 6), round((_ny - 1) * GRID_STEP, 6)
     WINDOW_BACK         = 6.0
     LONG_TARGET_DEPTH   = 2.0
     LONG_TARGET_Y       = None
+    LONG_TARGET_LENGTH  = 5.0      # m of lanelet: same target size on every lanelet
     LONG_REUSE          = True
 
     # Horizon: HORIZON_FACTOR times the time of the shortest drive at full speed (2 as in
     # 'roundabout': 55 m -> 18 s), for the waiting and the numerical dissipation of the grid.
+    # With a window the drive is at most its diagonal (the target is inside the window).
     # Memory of one long-horizon set: cells x (HJ_HORIZON / HJ_TIMESTEP + 1) x 4 bytes.
     HORIZON_FACTOR = 2.0
     ROUTE_LENGTH  = route_length(_spec)                       # m
-    HJ_HORIZON    = ceil(HORIZON_FACTOR * ROUTE_LENGTH / MAX_VEL_VERIFIER / HJ_TIMESTEP) * HJ_TIMESTEP
+    _drive = min(ROUTE_LENGTH, (WINDOW_W ** 2 + WINDOW_H ** 2) ** 0.5)
+    HJ_HORIZON    = ceil(HORIZON_FACTOR * _drive / MAX_VEL_VERIFIER / HJ_TIMESTEP) * HJ_TIMESTEP
     MISSION_TIME  = HJ_HORIZON + 2.0
     SAFETY_MARGIN = 0.2
 
     OBSTACLES = []
     DYN_OBSTACLES = []
-    # GOAL: bounding box of the goal lanelets (window test, logs, animation); the target
-    # set itself is the goal lanelet polygons, stopped (verifier.build_env)
+    # GOAL: bounding box of the goal lanelets (logs, animation); the final target is a
+    # piece of the goal lanelets, stopped (verifier.build_env)
     _goal = [l for l in _spec['lanelets'] if l['id'] in _spec['goal']['lanelets']]
     _gx = [p[0] for l in _goal for p in l['polygon']]
     _gy = [p[1] for l in _goal for p in l['polygon']]
@@ -463,6 +476,7 @@ def run(registry):
             window_back         = WINDOW_BACK,
             long_target_depth   = LONG_TARGET_DEPTH,
             long_target_y       = LONG_TARGET_Y,
+            long_target_length  = globals().get('LONG_TARGET_LENGTH'),   # task_spec only
             long_reuse          = LONG_REUSE,
         ),
         # MPC
