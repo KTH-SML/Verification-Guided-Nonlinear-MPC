@@ -70,7 +70,7 @@ if SCENARIO not in SCENARIOS:
 #   MISSION_TIME         duration of the simulation (s)
 #   X0, Y0               lower-left corner of the map (m)
 #   XW, YW               size of the map (m)
-#   OBSTACLES            static obstacles (formats: obstacles.py, "Static obstacles")
+#   OBSTACLES            static obstacles: list of (x_min, y_min, width, height) (m)
 #   GOAL                 (x_min, y_min, width, height) (m): stop with the rear axle inside
 #   DYN_OBSTACLES        moving road users (formats: obstacles.py)
 #   X_INIT               initial state [x (m), y (m), yaw (rad), vel (m/s)]

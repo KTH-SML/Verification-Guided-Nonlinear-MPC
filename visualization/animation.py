@@ -46,7 +46,7 @@ class Animation:
     def _draw_obstacles(ax, obstacles=None):
         if obstacles is None:
             obstacles = []
-        for poly in filter(lambda p: p is not None, map(static_polygon, obstacles)):
+        for poly in map(static_polygon, obstacles):
             ax.add_patch(
                 plt.Polygon(
                     poly,
@@ -202,7 +202,7 @@ class Animation:
         # Helper: draw obstacle rectangles
         # ------------------------------------------------------------------
         def _draw_obstacles_zoom(ax):
-            for poly in filter(lambda p: p is not None, map(static_polygon, obstacles)):
+            for poly in map(static_polygon, obstacles):
                 ax.add_patch(
                     plt.Polygon(
                         poly,

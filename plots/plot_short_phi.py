@@ -3,9 +3,8 @@
 moving obstacles that cross the road during its window.
 
 Short-horizon set k covers [k*SHORT_SET_SPACING, k*SHORT_SET_SPACING + SHORT_HORIZON] (absolute simulation time) and is computed
-as in Verifier.run(): safe region = static safe region minus the moving obstacles of the
-window, terminal target = long-horizon set v0 sliced at the end of the window (united with the long-horizon
-target). It is solved on the whole long-horizon window (crop 'none': the crop methods only restrict
+as in Verifier.run(): ALWAYS(Phi_long(t) and not the moving obstacles(t)) over the window,
+with Phi_long = long-horizon set v0. It is solved on the whole long-horizon window (crop 'none': the crop methods only restrict
 the PDE to a box that contains the set). Short-horizon sets 0 and 1 use long-horizon set v0.
 
 As in plot_long_phi.py, the 4D state is projected onto (x, y) by the minimum over yaw and
@@ -32,7 +31,7 @@ from plot_long_phi import OUT_DIR, box_edges, box_mesh, load_or_compute  # sets 
 from pyspect import *  # noqa: F403
 
 import config
-from verifier.obstacles import crossing_events, is_rect
+from verifier.obstacles import crossing_events
 from verifier.verifier import Verifier
 
 
@@ -40,8 +39,8 @@ def compute_short(k, long0):
     """Short-horizon set k on the window of long-horizon set v0 (same construction as Verifier.run)."""
     registry = {}
     config.run(registry)
-    Verifier.load_from_file = True                           # do not wipe ./sets
-    Verifier.results_dir = os.path.join(OUT_DIR, "_tmp")     # do not overwrite results/crop_*.csv
+    Verifier.save_name = os.path.join(OUT_DIR, "_tmp", "sets")   # do not wipe ./sets
+    Verifier.results_dir = os.path.join(OUT_DIR, "_tmp")         # do not overwrite results/crop_*.csv
     ver = Verifier(registry, None, None)
 
     # activate long-horizon set v0 (as activate_long, from the cached solution)
@@ -49,8 +48,6 @@ def compute_short(k, long0):
     for impl in (ver.impl_long, ver.impl, ver.impl_short):
         ver._move_window(impl, window)
     ver.long_version, ver.long_t0, ver.window = 0, 0.0, window
-    ver.env = ver.build_env(window)
-    ver.target = ver.env['target_loc']
     ver.out1 = long0['out1']
 
     t_start = k * ver.SHORT_SET_SPACING
@@ -58,10 +55,8 @@ def compute_short(k, long0):
     if t_end > ver.LONG_HORIZON + 1e-9:
         raise ValueError(f"short-horizon window [{t_start}, {t_end}] s ends past the horizon of long-horizon set v0")
 
-    moving = ver.build_moving_object_short(t_start, ver.SHORT_HORIZON)
-    safe = Inter(ver.env['safe_region'], Compl(moving))
-    target = ver.get_short_terminal_target(ver.out1, t_end)
-    task = UNTIL(Set(safe(ver.impl_short)), Set(target(ver.impl_short)))
+    phi_short = ver.build_short_phi(t_start)
+    task = ALWAYS(Set(phi_short(ver.impl_short)))
 
     t0 = time.time()
     out2 = np.asarray(TLT.construct(task).realize(ver.impl_short))
@@ -175,7 +170,7 @@ def main():
 
     # static obstacles (physical footprint, clipped to the window), extruded over the window
     first = True
-    for (ox, oy, ow, oh) in filter(is_rect, config.OBSTACLES):   # rectangles only
+    for (ox, oy, ow, oh) in config.OBSTACLES:
         bx0, bx1 = max(ox, wx0), min(ox + ow, wx1)
         by0, by1 = max(oy, wy0), min(oy + oh, wy1)
         if bx0 >= bx1 or by0 >= by1:

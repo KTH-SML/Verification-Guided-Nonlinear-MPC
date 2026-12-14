@@ -39,7 +39,6 @@ if PYSPECT_SRC and PYSPECT_SRC not in sys.path:
 from pyspect import *  # noqa: E402,F403
 
 import config  # noqa: E402
-from verifier.obstacles import is_rect  # noqa: E402
 from verifier.verifier import Verifier  # noqa: E402
 
 OUT_DIR = os.path.join("results", "paper")
@@ -51,8 +50,8 @@ OUT_DIR = os.path.join("results", "paper")
 
 def compute_long0(cfg_registry):
     """Same computation as Verifier.solve_long(0, 0, X_INIT), without its side effects."""
-    Verifier.load_from_file = True                           # do not wipe ./sets
-    Verifier.results_dir = os.path.join(OUT_DIR, "_tmp")     # do not overwrite results/crop_*.csv
+    Verifier.save_name = os.path.join(OUT_DIR, "_tmp", "sets")   # do not wipe ./sets
+    Verifier.results_dir = os.path.join(OUT_DIR, "_tmp")         # do not overwrite results/crop_*.csv
     ver = Verifier(cfg_registry, None, None)
 
     state = cfg_registry['config']['x_init']
@@ -174,7 +173,7 @@ def main():
 
     # static obstacles (physical footprint, clipped to the window), extruded over the horizon
     first = True
-    for (ox, oy, ow, oh) in filter(is_rect, config.OBSTACLES):   # rectangles only
+    for (ox, oy, ow, oh) in config.OBSTACLES:
         bx0, bx1 = max(ox, wx0), min(ox + ow, wx1)
         by0, by1 = max(oy, wy0), min(oy + oh, wy1)
         if bx0 >= bx1 or by0 >= by1:

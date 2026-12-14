@@ -89,7 +89,7 @@ def obstacle_polygons(t, dyn_obs):
 
 
 # ------------------------------------------------------------------
-# Road users that follow a path (e.g. a car driving around a roundabout)
+# Road users that follow a path
 #   path    : list of (x, y) points of the centre of the body, closely spaced
 #   speed   : m/s, constant along the path
 #   t_start : simulation time at which the body centre is at path[0]
@@ -147,99 +147,14 @@ def path_disks(dyn_obs, t):
     return centres, float(np.hypot(l / (2 * N_COVER), w / 2))
 
 
-def roundabout_path(center, r_lane, exit_angle, lane_offset, r_turn, straight,
-                    theta0=None, entry_angle=None, approach=20.0, ds=0.1):
-    """
-    Path of a car driving counter-clockwise around a roundabout (right-hand traffic)
-    and leaving it on the leg in direction `exit_angle` (from the centre, rad).
-
-    The car starts either in the ring, on the circle of radius r_lane at angle theta0,
-    or `approach` metres before the roundabout on the leg in direction entry_angle, in
-    its incoming lane (offset by lane_offset to the right of the leg axis), and joins the
-    circle with a right turn on an arc of radius r_turn tangent to the lane and to the
-    circle. It follows the circle, leaves it with a right turn of radius r_turn onto the
-    outgoing lane of the exit leg and drives `straight` metres along it.
-    Returns a list of (x, y) points spaced by about ds.
-    """
-    if (theta0 is None) == (entry_angle is None):
-        raise ValueError("give either theta0 (start in the ring) or entry_angle (start on a leg)")
-    cx, cy = center
-    a, R, rho = lane_offset, r_lane, r_turn
-    # Right turn between a lane and the circle, built for the leg towards -y (south):
-    # turn centre at distance R + rho from the centre and rho from the lane x = -a (exit)
-    # or x = +a (entry, mirrored)
-    tcx = a + rho
-    tcy = -np.sqrt((R + rho) ** 2 - (a + rho) ** 2)
-
-    def to_world(p, leg_angle):
-        rot = leg_angle + np.pi / 2
-        c, s = np.cos(rot), np.sin(rot)
-        return p @ np.array([[c, s], [-s, c]]) + np.array([cx, cy])
-
-    pts = []
-    if entry_angle is not None:
-        # northbound on x = +a, then clockwise around (tcx, tcy) onto the circle
-        line = np.arange(-approach, 0.0, ds)
-        seg = [np.column_stack([np.full_like(line, a), tcy + line])]
-        turn = np.arange(np.pi, np.arctan2(-tcy, -tcx), -ds / rho)
-        seg.append(np.column_stack([tcx + rho * np.cos(turn), tcy + rho * np.sin(turn)]))
-        pts.append(to_world(np.vstack(seg), entry_angle))
-        theta0 = np.arctan2(tcy, tcx) + entry_angle + np.pi / 2
-
-    # counter-clockwise on the circle, from theta0 to the tangent point of the exit turn
-    th_exit = np.arctan2(tcy, -tcx) + exit_angle + np.pi / 2
-    th_exit = theta0 + (th_exit - theta0) % (2 * np.pi)
-    ring = np.arange(theta0, th_exit, ds / R)
-    pts.append(np.column_stack([cx + R * np.cos(ring), cy + R * np.sin(ring)]))
-
-    # clockwise around (-tcx, tcy) from the tangent point to heading -y, then southbound on x = -a
-    turn = np.arange(np.arctan2(-tcy, tcx), 0.0, -ds / rho)
-    seg = [np.column_stack([-tcx + rho * np.cos(turn), tcy + rho * np.sin(turn)])]
-    line = np.arange(0.0, straight + ds / 2, ds)
-    seg.append(np.column_stack([np.full_like(line, -a), tcy - line]))
-    pts.append(to_world(np.vstack(seg), exit_angle))
-    return [tuple(map(float, q)) for q in np.vstack(pts)]
-
-
 # ------------------------------------------------------------------
-# Static obstacles
-#   (x_min, y_min, width, height)                   rectangle (axis-aligned)
-#   dict(shape='disk', center=(cx, cy), radius=r)   disk (e.g. roundabout central island)
-#   dict(shape='outside_disk', rect=(x, y, w, h), center=(cx, cy), radius=r)
-#       part of the rectangle outside the disk (e.g. the roadside between two
-#       legs of a roundabout)
-#   dict(shape='one_way_ring', center=(cx, cy), r_in=.., r_out=.., max_dev=..)
-#       traffic rule, not a physical obstacle: in the ring r_in <= r <= r_out the
-#       heading may differ by at most max_dev (rad) from the counter-clockwise tangent
+# Static obstacles: axis-aligned rectangles (x_min, y_min, width, height)
 # ------------------------------------------------------------------
 
-def is_rect(obs):
-    return not isinstance(obs, dict)
-
-
-def static_polygon(obs, n=64):
-    """Outline (array (k, 2)) of a static obstacle for drawing, or None (traffic rule)."""
-    if is_rect(obs):
-        ox, oy, ow, oh = obs
-        return np.array([(ox, oy), (ox + ow, oy), (ox + ow, oy + oh), (ox, oy + oh)])
-    shape = obs['shape']
-    cx, cy = obs.get('center', (0.0, 0.0))
-    r = obs.get('radius')
-    if shape == 'disk':
-        a = np.linspace(0, 2 * np.pi, n, endpoint=False)
-        return np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a)])
-    if shape == 'outside_disk':
-        # rectangle outline, points inside the disk moved radially onto the circle
-        # (exact when the disk cuts one corner of the rectangle off)
-        ox, oy, ow, oh = obs['rect']
-        corners = [(ox, oy), (ox + ow, oy), (ox + ow, oy + oh), (ox, oy + oh), (ox, oy)]
-        p = np.vstack([np.linspace(corners[i], corners[i + 1], 4 * n, endpoint=False) for i in range(4)])
-        d = p - (cx, cy)
-        rho = np.hypot(d[:, 0], d[:, 1])
-        inside = rho < r
-        p[inside] = (cx, cy) + d[inside] * (r / np.maximum(rho[inside], 1e-9))[:, None]
-        return p
-    return None
+def static_polygon(obs):
+    """Outline (array (4, 2)) of a static obstacle, for drawing."""
+    ox, oy, ow, oh = obs
+    return np.array([(ox, oy), (ox + ow, oy), (ox + ow, oy + oh), (ox, oy + oh)])
 
 
 def _body_sdf(vehicle, qx, qy):
@@ -275,44 +190,6 @@ def disk_value(vehicle, x, y, yaw, half, cx, cy, r):
     c, s = np.cos(yaw), np.sin(yaw)
     qx, qy = c * dx + s * dy, -s * dx + c * dy
     return _body_sdf(vehicle, qx, qy) - r - _rotation_slack(vehicle, half)
-
-
-def _body_outline(vehicle, spacing):
-    """Points along the body outline (vehicle frame), at most `spacing` apart, shape (k, 2)."""
-    corners = footprint_corners(vehicle)
-    pts = []
-    for a, b in zip(corners, np.roll(corners, -1, axis=0)):
-        n = max(1, int(np.ceil(np.hypot(*(b - a)) / spacing)))
-        pts.append(a + (b - a) * (np.arange(n) / n)[:, None])
-    return np.vstack(pts)
-
-
-def rect_outside_disk_value(vehicle, x, y, yaw, half, rect, cx, cy, r, spacing=0.5):
-    """
-    Implicit function (<= 0 inside) of the rear-axle states (x, y, yaw) for which the body,
-    at some heading in [yaw - half, yaw + half], meets the region rect minus disk.
-
-    The body outline is sampled every `spacing` metres. The region reaches past the body
-    (it is not contained in it), so the body meets it only if its outline does, i.e. if
-    some sample is within spacing / 2 of the region: each sample is tested against the
-    region grown by spacing / 2 plus the distance the sample moves over the yaw node
-    (conservative). The rectangle is grown in the max norm, which contains the Euclidean
-    growth.
-    """
-    ox, oy, ow, oh = rect
-    if footprint_corners(vehicle) is None:
-        samples = np.zeros((1, 2))
-    else:
-        samples = _body_outline(vehicle, spacing)
-    c, s = np.cos(yaw), np.sin(yaw)
-    value = np.inf
-    for xb, yb in samples:
-        buf = (spacing / 2 if len(samples) > 1 else 0.0) + np.hypot(xb, yb) * half
-        px, py = x + c * xb - s * yb, y + s * xb + c * yb
-        in_rect = np.maximum(np.maximum(ox - px, px - ox - ow), np.maximum(oy - py, py - oy - oh)) - buf
-        out_disk = (r - buf) - np.hypot(px - cx, py - cy)
-        value = np.minimum(value, np.maximum(in_rect, out_disk))
-    return value
 
 
 # ------------------------------------------------------------------
@@ -373,21 +250,3 @@ def footprint_extents(vehicle, yaw_lo, yaw_hi):
         fx_min, fx_max = np.minimum(fx_min, x_lo), np.maximum(fx_max, x_hi)
         fy_min, fy_max = np.minimum(fy_min, y_lo), np.maximum(fy_max, y_hi)
     return fx_min, fx_max, fy_min, fy_max
-
-
-def footprint_polygon(x, y, yaw, vehicle):
-    """Body corners in the world frame for the pose (x, y, yaw), shape (4, 2), or None."""
-    corners = footprint_corners(vehicle)
-    if corners is None:
-        return None
-    c, s = np.cos(yaw), np.sin(yaw)
-    rot = np.array([[c, -s], [s, c]])
-    return corners @ rot.T + np.array([x, y])
-
-
-def inflate_rect(rect, vehicle, yaw=0.0):
-    """Configuration-space version of rect = (x_min, y_min, width, height) for the
-    rear-axle centre at heading `yaw` (only for drawing)."""
-    fx_min, fx_max, fy_min, fy_max = (float(v) for v in footprint_extents(vehicle, yaw, yaw))
-    ox, oy, ow, oh = rect
-    return (ox - fx_max, oy - fy_max, ow + fx_max - fx_min, oh + fy_max - fy_min)
