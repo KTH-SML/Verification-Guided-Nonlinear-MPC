@@ -132,7 +132,6 @@ class Verifier:
 
         # ==== Long-horizon parameters ====
         self.LONG_WINDOW_SIZE = tuple(cfg['verifier']['long_window_size'])
-        self.LONG_WINDOW_BACK = cfg['verifier']['long_window_back']
         self.LONG_SET_SPACING = cfg['verifier']['long_set_spacing']
         self.LONG_TARGET_DEPTH = cfg['verifier']['long_target_depth']   # None for task_spec
         self.LONG_TARGET_Y = cfg['verifier']['long_target_y']   # (y_lo, y_hi) or None
@@ -820,8 +819,8 @@ class Verifier:
 
     def place_window(self, state):
         """
-        Long-horizon window around `state`: LONG_WINDOW_BACK metres behind it along x (the vehicle
-        travels towards +x), centred on it along y, kept inside the map.
+        Long-horizon window centred on `state` (any direction of travel), shifted to stay
+        inside the map: near the map edge the vehicle is off-centre.
 
         The window is snapped to a lattice anchored at (X0, Y0) with the window
         resolution, so the grid nodes of consecutive windows coincide.
@@ -837,8 +836,8 @@ class Verifier:
         nx, ny = self.impl_long.grid.shape[:2]
         W, H = self.LONG_WINDOW_SIZE
         dx, dy = W / (nx - 1), H / (ny - 1)   # exact (the jax grid spacings are float32)
-        x_lo, x_hi = place(float(state[0]) - self.LONG_WINDOW_BACK, self.X0, self.X0 + self.XW, nx, dx)
-        y_lo, y_hi = place(float(state[1]) - H / 2,            self.Y0, self.Y0 + self.YW, ny, dy)
+        x_lo, x_hi = place(float(state[0]) - W / 2, self.X0, self.X0 + self.XW, nx, dx)
+        y_lo, y_hi = place(float(state[1]) - H / 2, self.Y0, self.Y0 + self.YW, ny, dy)
         return ((x_lo, x_hi), (y_lo, y_hi))
 
     def _move_window(self, impl, window):

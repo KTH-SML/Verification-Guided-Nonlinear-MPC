@@ -52,7 +52,7 @@ if SCENARIO not in SCENARIOS:
 #   LONG_SET_SPACING     time between the starts of two consecutive sets (s)
 #   LONG_WINDOW_W, _H    size of the spatial window the set is solved on (m)
 #   LONG_WINDOW_SIZE     task_spec: (W, H) of the window (m); None: whole map, never moves
-#   LONG_WINDOW_BACK     the window starts this far behind the vehicle (m)
+#                        (the window is centred on the vehicle, shifted inside the map)
 #   LONG_TARGET_DEPTH    target: band this deep on the right edge of the window (m)
 #   LONG_TARGET_Y        (y_lo, y_hi) of that band (m); None: whole window height
 #   LONG_TARGET_LENGTH   task_spec target: last metres of the lanelets closest to the goal (m)
@@ -109,12 +109,11 @@ if SCENARIO == 'corridor':
     SHORT_CROP_MARGIN = 2       # cells
 
     # Long-horizon sets
-    LONG_HORIZON       = 7.0    # s, (5 - 1.5) / 0.7 + 0.7 / 1.0 = 5.7 s from standstill
+    LONG_HORIZON       = 7.0    # s, 2.5 / 0.7 + 0.7 / 1.0 = 4.3 s from standstill (centred window)
     LONG_SET_SPACING   = 2.6    # s
     LONG_DELAY         = 2.6    # s
     LONG_WINDOW_W      = 5.0    # m
     LONG_WINDOW_H      = 4.0    # m
-    LONG_WINDOW_BACK   = 1.5    # m
     LONG_TARGET_DEPTH  = 0.3    # m
     LONG_TARGET_Y      = None   # band over the whole window height
     LONG_REUSE         = False
@@ -173,14 +172,14 @@ elif SCENARIO == 'urban_road':
     SHORT_CROP_MARGIN = 2       # cells
 
     # Long-horizon sets
-    # Window: MAX_VEL * (LONG_DELAY + LONG_SET_SPACING + SHORT_HORIZON) = 8 * 5 = 40 m
-    # <= LONG_WINDOW_W - LONG_WINDOW_BACK = 42 m. The window covers the whole road width.
-    # From standstill: 42 / 8 + 8 / (2 * 2) = 7.25 s to the target band -> horizon 9 s.
+    # Window centred on the vehicle: LONG_WINDOW_W / 2 = 24 m ahead, less than
+    # MAX_VEL * (LONG_DELAY + LONG_SET_SPACING + SHORT_HORIZON) = 8 * 5 = 40 m driven at full
+    # speed while one long-horizon set is in use. The window covers the whole road width.
+    # From standstill: 24 / 8 + 8 / (2 * 2) = 5 s to the target band.
     LONG_HORIZON       = 10.0   # s
     LONG_SET_SPACING   = 2.6    # s
     LONG_DELAY         = 2.6    # s
     LONG_WINDOW_W      = 48.0   # m (LONG_WINDOW_H = road width, set below)
-    LONG_WINDOW_BACK   = 6.0    # m
     LONG_TARGET_DEPTH  = 2.0    # m (2 cells in x)
     LONG_REUSE         = False
 
@@ -286,9 +285,8 @@ elif SCENARIO == 'task_spec':
     # edge is not on the grid edge).
     # Long-horizon window: LONG_WINDOW_SIZE = None -> the whole map: it never moves and its
     # target is always GOAL. (W, H) in m -> a window of that size placed around the vehicle
-    # (LONG_WINDOW_BACK metres behind it along x, centred along y: verifier.place_window).
+    # (centred on it, shifted inside the map: verifier.place_window).
     LONG_WINDOW_SIZE = (40.0, 40.0)   # m (about 0.8 GB per long-horizon set: fits a 12 GB GPU)
-    LONG_WINDOW_BACK = 6.0            # m
     MAP_MARGIN = 2.0    # m
     GRID_STEP  = 0.6    # m in x and y (0.8 m is too coarse around a ring: the sets propagate too slowly)
     X0, Y0 = -MAP_MARGIN, -MAP_MARGIN
@@ -393,7 +391,6 @@ def run(registry):
             long_set_spacing   = LONG_SET_SPACING,
             long_delay         = LONG_DELAY,
             long_window_size   = (LONG_WINDOW_W, LONG_WINDOW_H),
-            long_window_back   = LONG_WINDOW_BACK,
             long_reuse         = LONG_REUSE,
             # target: band on the window edge ('corridor', 'urban_road') or piece of
             # lanelet ('task_spec'); the parameters of the other kind are not defined
