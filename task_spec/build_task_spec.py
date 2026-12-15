@@ -3,8 +3,16 @@ Task specification for the verifier from a CommonRoad map: the corridor lanelets
 start lanelet to the goal lanelets (see lanelet_graph.py), written to a JSON file.
 
     pip install -r task_spec/requirements.txt
+    python -m task_spec.build_task_spec --scenario MAP.xml
     python -m task_spec.build_task_spec --scenario MAP.xml --start ID --goal ID [ID ...] \
         --out TASK.json [--plot FIGURE.png | --no-plot]
+
+Only --scenario: the map is drawn (results/task_spec/<scenario id>_map.png: every lanelet with
+its id and driving direction, entries and exits highlighted) and its entries and exits are
+listed, to choose the start and goal lanelets. Nothing else is written.
+
+With --start and --goal: the task specification (JSON) and the figure of its corridor lanelets;
+the map is drawn too.
 
 Without arguments: the ESP_Toledo-22_1_T-1 two-lane roundabout, from the north-west entry
 (lanelet 61605) to the south-west exit (61882), written to task_spec/set_ESP_Toledo-22_1_T-1.json
@@ -45,13 +53,15 @@ from shapely.ops import unary_union
 
 from commonroad.common.file_reader import CommonRoadFileReader
 
-from task_spec.lanelet_graph import corridor_lanelets, draw_corridor, lanelet_graph, steps_to_goal
+from task_spec.lanelet_graph import (compass, corridor_lanelets, draw_corridor, draw_map, entries_exits,
+                                     lanelet_graph, lanelet_length, steps_to_goal)
 
 SCENARIO = Path(__file__).parent / 'scenarios' / 'ESP_Toledo-22_1_T-1.xml'
 START_LANELET = 61605                          # north-west entry
 GOAL_LANELETS = [61882]                        # south-west exit (a quarter lap)
 OUT = Path('task_spec/set_ESP_Toledo-22_1_T-1.json')
 PLOT = Path('results/task_spec/corridor_lanelets.png')
+MAP_DIR = Path('results/task_spec')               # <scenario id>_map.png
 PLOT_MARGIN = 10.0                             # m around the corridor in the figure
 DECIMALS = 3                                   # mm in the JSON file
 
@@ -124,21 +134,51 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0].strip(),
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--scenario', type=Path, default=SCENARIO, help='CommonRoad map (XML)')
-    p.add_argument('--start', type=int, default=START_LANELET,
-                   help='start lanelet: the vehicle starts in the middle of it')
-    p.add_argument('--goal', type=int, nargs='+', default=GOAL_LANELETS, help='goal lanelets')
+    p.add_argument('--start', type=int, help='start lanelet: the vehicle starts in the middle of it')
+    p.add_argument('--goal', type=int, nargs='+', help='goal lanelets')
     p.add_argument('--out', type=Path, default=OUT, help='JSON file for the verifier')
     p.add_argument('--plot', type=Path, default=PLOT, help='figure of the corridor lanelets')
-    p.add_argument('--no-plot', action='store_true', help='do not draw the figure')
-    return p.parse_args()
+    p.add_argument('--no-plot', action='store_true', help='do not draw the corridor figure')
+    args = p.parse_args()
+    if (args.start is None) != (args.goal is None):
+        p.error('--start and --goal go together')
+    if args.start is None and args.scenario == SCENARIO:
+        args.start, args.goal = START_LANELET, GOAL_LANELETS     # default task
+    return args
+
+
+def write_map(net, scenario_id):
+    """Figure of the whole map (draw_map) and list of its entries and exits."""
+    entries, exits = entries_exits(net)
+    for name, lanelets, at_end in (('entries', entries, False), ('exits', exits, True)):
+        print(f'{name} ({len(lanelets)}): ' + ', '.join(
+            f'{l.lanelet_id} ({compass(l, at_end)}, {lanelet_length(l):.0f} m)'
+            for l in sorted(lanelets, key=lambda l: l.lanelet_id)))
+    pts = np.vstack([l.polygon.vertices for l in net.lanelets])
+    w, h = pts.max(0) - pts.min(0)
+    scale = 14.0 / max(w, h)                                  # longest side: 14 inches
+    fig, ax = plt.subplots(figsize=(max(6.0, w * scale) + 2.5, max(6.0, h * scale)))
+    draw_map(ax, net, f'{scenario_id}: lanelet ids (arrow = driving direction); '
+                      'choose --start and --goal')
+    path = MAP_DIR / f'{scenario_id}_map.png'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=200, bbox_inches='tight')
+    plt.close(fig)
+    print(f'map -> {path}')
 
 
 def main():
     args = parse_args()
 
-    # ==== Map, start, goal ====
+    # ==== Map ====
     scenario, _ = CommonRoadFileReader(str(args.scenario)).open()
     net = scenario.lanelet_network
+    print(f'{scenario.scenario_id}: {len(net.lanelets)} lanelets')
+    write_map(net, scenario.scenario_id)
+    if args.start is None:
+        return
+
+    # ==== Start, goal ====
     centre = net.find_lanelet_by_id(args.start).center_vertices
     i = len(centre) // 2
     position = centre[i]
@@ -146,7 +186,6 @@ def main():
     heading = np.arctan2(dy, dx)
     # every lanelet that contains the start position (overlapping lanelets: more than one)
     start = net.find_lanelet_by_position([position])[0]
-    print(f'{scenario.scenario_id}: {len(net.lanelets)} lanelets')
     print(f'start: position {position.round(1)}, lanelets {start}')
     print(f'goal lanelets: {args.goal}')
 

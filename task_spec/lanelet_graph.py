@@ -59,6 +59,66 @@ def steps_to_goal(graph, goal_ids, lanelets):
     return {lid: steps[lid] for lid in lanelets}
 
 
+def lanelet_length(lanelet):
+    """Length of the centre line (m)."""
+    return float(np.linalg.norm(np.diff(lanelet.center_vertices, axis=0), axis=1).sum())
+
+
+def compass(lanelet, at_end):
+    """Direction of travel at the start (at_end False) or end of the lanelet: N, NE, E, ..."""
+    c = lanelet.center_vertices
+    dx, dy = (c[-1] - c[-2]) if at_end else (c[1] - c[0])
+    k = int(round(np.degrees(np.arctan2(dy, dx)) / 45.0)) % 8
+    return ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'][k]
+
+
+def entries_exits(net):
+    """Lanelets without predecessors (entries of the map) and without successors (exits)."""
+    entries = [l for l in net.lanelets if not l.predecessor]
+    exits = [l for l in net.lanelets if not l.successor]
+    return entries, exits
+
+
+def draw_map(ax, net, title=''):
+    """Every lanelet of the map with its id and driving direction (arrow at the end of the
+    centre line): entries (no predecessor) blue, exits (no successor) orange, the others
+    grey. Made to choose the start and goal lanelets of a task."""
+    entries, exits = entries_exits(net)
+    entry_ids = {l.lanelet_id for l in entries}
+    exit_ids = {l.lanelet_id for l in exits}
+    for lanelet in net.lanelets:
+        lid = lanelet.lanelet_id
+        colour = BLUE if lid in entry_ids else ORANGE if lid in exit_ids else GREY
+        ax.add_patch(Polygon(lanelet.polygon.vertices, facecolor=colour, edgecolor='0.35',
+                             lw=0.4, alpha=0.85 if colour != GREY else 1.0, zorder=20))
+    for lanelet in net.lanelets:
+        c = lanelet.center_vertices
+        ax.plot(*c.T, color='0.5', lw=0.4, ls=':', zorder=25)
+        ax.annotate('', xy=c[-1], xytext=c[-2] + 0.3 * (c[-1] - c[-2]), zorder=26,
+                    arrowprops=dict(arrowstyle='-|>', color='0.25', lw=0.6, mutation_scale=7))
+    for lanelet in net.lanelets:
+        lid = lanelet.lanelet_id
+        v = lanelet.center_vertices
+        i = len(v) // 2
+        dx, dy = v[min(i + 1, len(v) - 1)] - v[max(i - 1, 0)]
+        angle = (np.degrees(np.arctan2(dy, dx)) + 90) % 180 - 90   # along the lane, readable
+        main = lid in entry_ids or lid in exit_ids
+        ax.text(*v[i], str(lid), fontsize=6 if main else 4, ha='center', va='center', zorder=90,
+                rotation=angle, rotation_mode='anchor',
+                fontweight='bold' if main else 'normal', color='white' if main else 'black')
+    pts = np.vstack([l.polygon.vertices for l in net.lanelets])
+    (x0, y0), (x1, y1) = pts.min(0) - 5, pts.max(0) + 5
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
+    ax.set_aspect('equal')
+    ax.grid(True, lw=0.3, alpha=0.5)
+    ax.legend(handles=[Polygon([[0, 0]], facecolor=BLUE, label='entry (no predecessor)'),
+                       Polygon([[0, 0]], facecolor=ORANGE, label='exit (no successor)'),
+                       Polygon([[0, 0]], facecolor=GREY, label='other lanelets')],
+              loc='upper left', bbox_to_anchor=(1.01, 1.0), fontsize=8, frameon=False)
+    ax.set_title(title, fontsize=9)
+
+
 def draw_corridor(ax, net, corridor, goal_ids, position, heading, limits, title='', steps=None):
     """All lanelets (grey), the corridor lanelets (green), the goal (blue), ids, start (orange).
     steps (optional): {lanelet id: steps to the goal}; then the corridor is coloured by the

@@ -166,9 +166,12 @@ Three scenarios are defined in `config.py`:
 
   The JSON is written by `task_spec/build_task_spec.py`, which needs its own environment
   (CommonRoad tools, `task_spec/requirements.txt`); `SCENARIO=task_spec` itself only needs
-  the main one. Without arguments it writes the default file; for another map, start or goal:
+  the main one. Without arguments it writes the default file. For another map, draw it first
+  (`results/task_spec/<scenario id>_map.png`: every lanelet with its id and driving direction,
+  entries and exits highlighted) to choose the start and goal lanelets, then write the file:
 
   ```bash
+  python -m task_spec.build_task_spec --scenario MAP.xml
   python -m task_spec.build_task_spec --scenario MAP.xml --start ID --goal ID --out TASK.json
   ```
 
