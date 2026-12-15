@@ -156,7 +156,11 @@ Three scenarios are defined in `config.py`:
   south-west exit). The safe region is the union of the corridor lanelets, the lanelets on
   some drive from the start to the goal (outside them is unsafe), with the heading within
   `HEADING_LIMIT` (90 deg, edge excluded) of the driving direction of a lanelet the car is
-  on: no wrong way, no U-turn. Map, start and goal come from the file; no obstacles.
+  on: no wrong way, no U-turn. Map, start and goal come from the file. Moving road users
+  are given per map in `TRAFFIC` (`config.py`): a sequence of lanelets of the map, a
+  constant speed and a time (`t_start`, or `at=(lanelet, time)`: at the start of that
+  lanelet then); the default map has a car on the outer lane of the ring that reaches the
+  entry together with the vehicle, which has to give way.
   The long-horizon window (`LONG_WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
   long-horizon set) moves with the car; its target is the corridor lanelet in the window
   with the shortest time to the goal (each lanelet driven at the smaller of the vehicle's

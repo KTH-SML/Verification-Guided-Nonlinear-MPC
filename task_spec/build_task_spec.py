@@ -44,6 +44,10 @@ Content:
         center          centre line [[x, y], ...], in the driving direction
         successors      successors that are corridor lanelets
         left, right     same-direction neighbour that is a corridor lanelet (null if none)
+    map_lanelets        every lanelet of the map (paths of the moving road users, see
+                        verifier/corridor.py, lanelet_path; not the safe region):
+        id, center      lanelet id, centre line [[x, y], ...], in the driving direction
+        successors      successors
 """
 import argparse
 import json
@@ -126,6 +130,9 @@ def write_task_spec(path, scenario_id, net, start_ids, position, heading, goal_i
         corridor=dict(exterior=_points(corridor.exterior.coords, origin),
                       holes=[_points(h.coords, origin) for h in corridor.interiors]),
         lanelets=lanelets,
+        map_lanelets=[dict(id=l.lanelet_id, center=_points(l.center_vertices, origin),
+                           successors=list(l.successor))
+                      for l in sorted(net.lanelets, key=lambda l: l.lanelet_id)],
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data))

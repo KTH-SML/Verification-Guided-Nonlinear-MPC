@@ -6,6 +6,8 @@ numpy and matplotlib only, no CommonRoad.
     corridor_value(x, y, exterior, holes)    signed distance to the corridor (m): < 0 inside
     heading_value(x, y, yaw, lanelets, limit)   heading constraint (rad): < 0 if yaw is within
                                              +-limit of the driving direction of a lanelet
+    lanelet_path(data, ids)                  path of a moving road user along a lanelet sequence
+    lanelet_road_user(data, user)            moving road user given by lanelets -> path format
 
 corridor_value takes broadcastable x, y (e.g. impl.axis_vec('x'), impl.axis_vec('y'), shapes
 (1, nx, 1, 1, 1) and (1, 1, ny, 1, 1)) and returns their broadcast shape, like the static
@@ -141,6 +143,54 @@ def time_to_goal(data, max_vel):
             if u not in T:
                 heapq.heappush(queue, (d + cost, u))
     return T
+
+
+def lanelet_path(data, ids):
+    """
+    Path of a moving road user (verifier/obstacles.py) driving along the lanelets `ids` of
+    the map (data['map_lanelets'], any lanelet, not only the corridor ones), each one the
+    successor of the previous: their centre lines joined, (n, 2) array in the frame of the
+    file. Lane changes are not supported (a jump between two centre lines).
+    """
+    by_id = {l['id']: l for l in data['map_lanelets']}
+    missing = [i for i in ids if i not in by_id]
+    if missing:
+        raise ValueError(f'lanelets {missing} are not in the map of {data["scenario"]}')
+    for a, b in zip(ids, ids[1:]):
+        if b not in by_id[a]['successors']:
+            raise ValueError(f'lanelet {b} is not a successor of {a} '
+                             f'(successors: {by_id[a]["successors"]})')
+    parts = [np.asarray(by_id[i]['center'], dtype=float) for i in ids]
+    # consecutive centre lines share their end point: keep it once
+    path = np.vstack([parts[0]] + [p[1:] if np.allclose(p[0], q[-1]) else p
+                                   for q, p in zip(parts, parts[1:])])
+    return path
+
+
+def lanelet_road_user(data, user):
+    """
+    Moving road user given by lanelets, in the path format of verifier/obstacles.py:
+
+        dict(name=..., lanelets=[id, ...], speed=m/s, length=m, width=m,
+             t_start=s)            centre of its body at the start of the first lanelet at t_start
+          or at=(lanelet id, s)    ... at the start of that lanelet (one of `lanelets`) at that time
+
+    Returns a copy with `path` (lanelet_path, as a list) and `t_start` (may be negative: on
+    its path already at t = 0), without `lanelets` and `at`.
+    """
+    path = lanelet_path(data, user['lanelets'])
+    out = {k: v for k, v in user.items() if k not in ('lanelets', 'at')}
+    out['path'] = path.tolist()
+    if 'at' in user:
+        lanelet, t_at = user['at']
+        if lanelet not in user['lanelets']:
+            raise ValueError(f"{user.get('name')}: at lanelet {lanelet} is not in its lanelets")
+        before = user['lanelets'][:user['lanelets'].index(lanelet)]
+        s = (float(np.sum(np.linalg.norm(np.diff(lanelet_path(data, before), axis=0), axis=1)))
+             if before else 0.0)
+        out['t_start'] = t_at - s / user['speed']
+    out.setdefault('t_start', 0.0)
+    return out
 
 
 def centre_arclength(x, y, centre, chunk=4096):

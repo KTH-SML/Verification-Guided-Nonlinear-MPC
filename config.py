@@ -1,7 +1,7 @@
 import os
 from math import ceil, pi
 
-from verifier.corridor import load_task_spec, route_length
+from verifier.corridor import lanelet_road_user, load_task_spec, route_length
 
 
 # ------------------------------------------------------------------
@@ -74,7 +74,8 @@ if SCENARIO not in SCENARIOS:
 #   XW, YW               size of the map (m)
 #   OBSTACLES            static obstacles: list of (x_min, y_min, width, height) (m)
 #   GOAL                 (x_min, y_min, width, height) (m): stop with the rear axle inside
-#   DYN_OBSTACLES        moving road users (formats: obstacles.py)
+#   DYN_OBSTACLES        moving road users (formats: obstacles.py); task_spec: from TRAFFIC,
+#                        road users given by lanelets of the map
 #   X_INIT               initial state [x (m), y (m), yaw (rad), vel (m/s)]
 #
 # Timing requirements
@@ -317,7 +318,21 @@ elif SCENARIO == 'task_spec':
     MISSION_TIME   = ceil(HORIZON_FACTOR * ROUTE_LENGTH / MAX_VEL_VERIFIER) + 2.0
 
     OBSTACLES = []
-    DYN_OBSTACLES = []
+    # Moving road users of each map (scenario id of the file), along lanelets of the map
+    # (any lanelet, each one the successor of the previous), at constant speed; timing:
+    # t_start (at the start of the first lanelet) or at=(lanelet, time) (at the start of
+    # that lanelet). Converted to paths (verifier/corridor.py, lanelet_road_user).
+    TRAFFIC = {
+        'ESP_Toledo-22_1_T-1': [
+            # outer lane of the ring, from the north to the south-east exit: it reaches the
+            # entry merge (start of 61441) together with the car, which has to give way
+            dict(name='ring car', speed=5.0, length=4.5, width=1.8,
+                 lanelets=[61477, 61743, 61416, 61906, 61441, 61770, 61620, 61879, 61486,
+                           61893, 61519, 61930],
+                 at=(61441, 4.5)),
+        ],
+    }
+    DYN_OBSTACLES = [lanelet_road_user(_spec, u) for u in TRAFFIC.get(_spec['scenario'], [])]
     # GOAL: bounding box of the goal lanelets (logs, animation); the final target is a
     # piece of the goal lanelets, stopped (verifier.build_env)
     _goal = [l for l in _spec['lanelets'] if l['id'] in _spec['goal']['lanelets']]
