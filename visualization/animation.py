@@ -3,6 +3,7 @@ import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 import matplotlib.transforms as mtransforms
 from matplotlib.animation import FuncAnimation, PillowWriter
+from matplotlib.collections import PolyCollection
 import time as tm
 import os
 import shutil
@@ -36,6 +37,17 @@ class Animation:
         # Size of the drawn glyphs (arrows, zoom), relative to the 1:10 corridor
         self.SCALE = self.config['wheelbase'] / 0.32
         self.SHORT_HORIZON = self.config['verifier']['short_horizon']
+
+        # task_spec map: lanelet polygons of the corridor and of the goal, drawn on the map
+        # panels (the value functions only cover the long-horizon window)
+        self.LANELETS, self.GOAL_LANELETS = [], []
+        if self.config.get('task_spec'):
+            from verifier.corridor import load_task_spec
+            spec = load_task_spec(self.config['task_spec'])
+            goal = set(spec['goal']['lanelets'])
+            self.LANELETS = [np.asarray(l['polygon'], dtype=float) for l in spec['lanelets']]
+            self.GOAL_LANELETS = [np.asarray(l['polygon'], dtype=float)
+                                  for l in spec['lanelets'] if l['id'] in goal]
 
     @staticmethod
     def _wrap_yaw(yaw):
@@ -173,14 +185,29 @@ class Animation:
             (vel_grid[1] - vel_grid[0]) * 0.5,
         ])
  
-        # layout: full-width map (top), three panels (middle), full-width cost (bottom)
-        fig = plt.figure(figsize=(22, 17))
-        gs = fig.add_gridspec(3, 3, height_ratios=[1.2, 1.0, 0.7])
-        ax1 = fig.add_subplot(gs[0, :])   # whole map + long-horizon window + XY value function
-        ax5 = fig.add_subplot(gs[1, 0])   # zoom + -∇V arrows
-        ax2 = fig.add_subplot(gs[1, 1])   # gradient slope per stage
-        ax3 = fig.add_subplot(gs[1, 2])   # yaw-vel
-        ax4 = fig.add_subplot(gs[2, :])   # cost over time
+        # layout: the map panel (whole map + long-horizon window + XY value function) as
+        # large as possible, three small panels (zoom, gradient slope, yaw-vel), the cost over
+        # time at the bottom. The map keeps its aspect ratio:
+        #   wide map (corridor, urban road): map over the whole width, small panels below it
+        #   square map (task_spec): map on the left, small panels stacked on its right
+        fig_w = 20.0
+        aspect = (self.MAP_X[1] - self.MAP_X[0]) / (self.MAP_Y[1] - self.MAP_Y[0])
+        wide_map = aspect >= 2.0
+        if wide_map:
+            top_h = float(np.clip((fig_w - 1.5) / aspect, 3.5, 11.0))
+            fig = plt.figure(figsize=(fig_w, top_h + 3.6 + 2.2 + 2.4))
+            gs = fig.add_gridspec(3, 3, height_ratios=[top_h, 3.6, 2.2])
+            ax1 = fig.add_subplot(gs[0, :])
+            ax5, ax2, ax3 = (fig.add_subplot(gs[1, k]) for k in range(3))
+            ax4 = fig.add_subplot(gs[2, :])
+        else:
+            fig = plt.figure(figsize=(fig_w, 17.0))
+            gs = fig.add_gridspec(4, 2, width_ratios=[2.2, 1.0], height_ratios=[1, 1, 1, 0.6])
+            ax1 = fig.add_subplot(gs[0:3, 0])
+            ax5, ax2, ax3 = (fig.add_subplot(gs[k, 1]) for k in range(3))
+            ax4 = fig.add_subplot(gs[3, :])
+        # ax1 map, ax5 zoom + -∇V arrows, ax2 gradient slope per stage, ax3 yaw-vel,
+        # ax4 cost over time
  
         # colorbar holder for ax2 — created once, never recreated
         _cbar_ax2 = None
@@ -213,6 +240,21 @@ class Animation:
                         zorder=5,
                     )
                 )
+
+        # ------------------------------------------------------------------
+        # Helper: lanelets of a task_spec map (fill below the value function,
+        # outline above it), goal lanelets highlighted
+        # ------------------------------------------------------------------
+        def _draw_scenario(ax):
+            if not self.LANELETS:
+                return
+            ax.add_collection(PolyCollection(self.LANELETS, facecolor="0.88", edgecolor="none",
+                                             zorder=0.5))
+            ax.add_collection(PolyCollection(self.LANELETS, facecolor="none", edgecolor="white",
+                                             linewidth=0.6, alpha=0.7, zorder=4))
+            ax.add_collection(PolyCollection(self.GOAL_LANELETS, facecolor="none",
+                                             edgecolor="#3d5a80", linewidth=1.8, hatch="//",
+                                             zorder=4.5, label="goal lanelet" if ax is ax1 else None))
 
         # ------------------------------------------------------------------
         # Helper: draw the moving obstacle at its position for time t
@@ -363,6 +405,7 @@ class Animation:
             if zmin < 0 < zmax:
                 ax.contour(x_grid, y_grid, Z.T,
                            levels=[0.0], colors="red", linewidths=2.0)
+            _draw_scenario(ax)
             _draw_obstacles_zoom(ax)
             _draw_dynamic_obstacle(ax, t)
             ax.set_xlim(x_lim)
@@ -454,7 +497,7 @@ class Animation:
             ax.set_xlabel("X-axis")
             ax.set_ylabel("Y-axis")
             ax.set_title(title)
-            _legend_below(ax, ncol=6)
+            _legend_below(ax, ncol=6 if wide_map else 5)
  
         # ------------------------------------------------------------------
         # Panel 2: gradient slope per stage
@@ -648,7 +691,7 @@ class Animation:
             # 1) Projected XY + -∇V arrows on predicted trajectory
             # ----------------------------------------------------------------
             _plot_xy_panel(ax1, Z_xy_proj,
-                           "V at t, min over (yaw, vel)",
+                           f"t = {t:.2f} s:  V at t, min over (yaw, vel)",
                            t, x, y, yaw, pred, it)
  
             # ----------------------------------------------------------------
@@ -693,7 +736,6 @@ class Animation:
             # ----------------------------------------------------------------
             _plot_zoom_panel(ax5, Z_xy_proj, t, x, y, yaw, pred, it)
  
-            fig.suptitle(f"t = {t:.2f}", fontsize=14)
             fig.tight_layout()
  
             if save_name is not None:
