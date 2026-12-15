@@ -301,22 +301,17 @@ elif SCENARIO == 'task_spec':
     LONG_WINDOW_H = round((_ny - 1) * GRID_STEP, 6)
 
     # Long-horizon sets
-    # Horizon: HORIZON_FACTOR times the time of the shortest drive at full speed, for the
-    # waiting and the numerical dissipation of the grid.
-    # With a window the drive is at most its diagonal (the target is inside the window).
-    # Memory of one long-horizon set: cells x (LONG_HORIZON / HJ_TIMESTEP + 1) x 4 bytes.
-    HORIZON_FACTOR = 2.0
-    ROUTE_LENGTH  = route_length(_spec)                       # m
-    _drive = min(ROUTE_LENGTH, (LONG_WINDOW_W ** 2 + LONG_WINDOW_H ** 2) ** 0.5)
-    LONG_HORIZON       = ceil(HORIZON_FACTOR * _drive / MAX_VEL_VERIFIER / HJ_TIMESTEP) * HJ_TIMESTEP
+    LONG_HORIZON       = 10.0   # s
     LONG_SET_SPACING   = 2.6    # s
     LONG_DELAY         = 2.6    # s
-    LONG_TARGET_LENGTH = 5.0    # m of lanelet: same target size on every lanelet
+    LONG_TARGET_LENGTH = 2.0    # m of lanelet: same target size on every lanelet
     LONG_REUSE         = True
 
     # Mission: the whole route (the horizon above is for one window), HORIZON_FACTOR times
     # the time of the route at full speed, plus 2 s
-    MISSION_TIME = ceil(HORIZON_FACTOR * ROUTE_LENGTH / MAX_VEL_VERIFIER) + 2.0
+    HORIZON_FACTOR = 2.0
+    ROUTE_LENGTH   = route_length(_spec)   # m
+    MISSION_TIME   = ceil(HORIZON_FACTOR * ROUTE_LENGTH / MAX_VEL_VERIFIER) + 2.0
 
     OBSTACLES = []
     DYN_OBSTACLES = []

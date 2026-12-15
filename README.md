@@ -158,7 +158,7 @@ Three scenarios are defined in `config.py`:
   from the file; no obstacles.
   The long-horizon window (`LONG_WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
   long-horizon set) moves with the car; its target is the corridor lanelet in the window
-  with the fewest steps to the goal, only its last `LONG_TARGET_LENGTH` (5 m) inside the
+  with the fewest steps to the goal, only its last `LONG_TARGET_LENGTH` (2 m) inside the
   window, so every target has the same size; on the goal lanelet (0 steps) the car has to
   stop. `LONG_WINDOW_SIZE = None`: the window is the whole map (12.7 M cells with the default
   file, about 8 GB per set). Only the rear axle is kept inside the lanelets, and there is
