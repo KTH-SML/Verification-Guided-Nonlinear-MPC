@@ -17,7 +17,8 @@ from pyspect.systems.hj_reachability.bicycle4d import Bicycle4D
 
 import jax
 
-from verifier.corridor import corridor_value, lanelet_piece_value, load_task_spec, time_to_goal
+from verifier.corridor import (corridor_value, heading_value, lanelet_piece_value, load_task_spec,
+                               time_to_goal)
 from verifier.obstacles import (crossing_events, footprint_extents, follows_path, path_interval,
                                 path_disks, disk_value)
 from log import log, rule
@@ -141,6 +142,7 @@ class Verifier:
         self.LONG_TARGET_DEPTH = cfg['verifier']['long_target_depth']   # None for task_spec
         self.LONG_TARGET_Y = cfg['verifier']['long_target_y']   # (y_lo, y_hi) or None
         self.LONG_TARGET_LENGTH = cfg['verifier']['long_target_length']
+        self.HEADING_LIMIT = cfg['verifier'].get('heading_limit')      # rad, task_spec only
         self.LONG_REUSE = cfg['verifier']['long_reuse']
         self._long_cache = None
         self.window = None
@@ -938,7 +940,9 @@ class Verifier:
         safe_region: inside the window and outside the static obstacles that intersect it.
             Every window edge is unsafe: the real map edges are walls, the others are the
             limit of the map portion considered now. With a task_spec map, also inside the
-            corridor (the rear axle; the body is not checked against the corridor yet).
+            corridor (the rear axle; the body is not checked against the corridor yet) and,
+            if HEADING_LIMIT is set, with the heading strictly within +-HEADING_LIMIT of the
+            driving direction of a lanelet containing the rear axle (see heading_value).
         target_loc: the final GOAL if it lies inside the window, otherwise a band of depth
             LONG_TARGET_DEPTH along the right edge of the window (direction of travel),
             outside the obstacles, restricted to LONG_TARGET_Y (e.g. the right lane). If a
@@ -967,6 +971,13 @@ class Verifier:
             corridor = ImplicitSet(lambda impl: corridor_value(
                 impl.axis_vec('x'), impl.axis_vec('y'), spec['exterior'], spec['holes']))
             safe_region = Inter(safe_region, corridor)
+            if self.HEADING_LIMIT is not None:
+                # heading within +-HEADING_LIMIT of the driving direction of a lanelet the
+                # rear axle is on (no wrong way, no U-turn)
+                heading = ImplicitSet(lambda impl: heading_value(
+                    impl.axis_vec('x'), impl.axis_vec('y'), impl.axis_vec('yaw'),
+                    spec['lanelets'], self.HEADING_LIMIT))
+                safe_region = Inter(safe_region, heading)
 
         # ==== Target ====
         target_lanelets = None   # task_spec map: target lanelet pieces (logs)

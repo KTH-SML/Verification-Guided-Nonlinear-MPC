@@ -4,6 +4,8 @@ numpy and matplotlib only, no CommonRoad.
 
     load_task_spec(path)                     the JSON file, with the corridor rings as arrays
     corridor_value(x, y, exterior, holes)    signed distance to the corridor (m): < 0 inside
+    heading_value(x, y, yaw, lanelets, limit)   heading constraint (rad): < 0 if yaw is within
+                                             +-limit of the driving direction of a lanelet
 
 corridor_value takes broadcastable x, y (e.g. impl.axis_vec('x'), impl.axis_vec('y'), shapes
 (1, nx, 1, 1, 1) and (1, 1, ny, 1, 1)) and returns their broadcast shape, like the static
@@ -166,6 +168,56 @@ def lanelet_piece_value(x, y, polygon, centre, s_from, s_to):
     s_to (m) of its centre line: inside the polygon and between the two cross sections."""
     s = centre_arclength(x, y, centre)
     return np.maximum(corridor_value(x, y, polygon), np.maximum(s_from - s, s - s_to))
+
+
+def lane_direction(x, y, centre, chunk=4096):
+    """Direction (rad) of the centre line `centre` (n, 2) at its segment nearest to the points
+    (x, y). Broadcastable x, y as in corridor_value."""
+    X, Y = np.broadcast_arrays(np.asarray(x, dtype=float), np.asarray(y, dtype=float))
+    points = np.column_stack([X.ravel(), Y.ravel()])
+    a, ab = centre[:-1], np.diff(centre, axis=0)
+    ab2 = np.maximum((ab ** 2).sum(1), 1e-12)
+    direction = np.arctan2(ab[:, 1], ab[:, 0])
+    psi = np.empty(len(points))
+    for i in range(0, len(points), chunk):
+        ap = points[i:i + chunk, None, :] - a                       # (c, S, 2)
+        t = np.clip((ap * ab).sum(2) / ab2, 0.0, 1.0)
+        psi[i:i + chunk] = direction[np.sqrt(((ap - t[..., None] * ab) ** 2).sum(2)).argmin(1)]
+    return psi.reshape(X.shape)
+
+
+def heading_value(x, y, yaw, lanelets, limit, edge=1e-6):
+    """
+    Heading constraint (rad): < 0 where yaw is strictly within +-limit of the driving direction
+    of a lanelet containing (x, y) (one is enough where lanelets overlap, e.g. an entry merging
+    into a roundabout):
+
+        angle_l(x, y, yaw) = |wrap(yaw - psi_l(x, y))| - limit     psi_l: lane_direction of l
+        heading_value      = min over the lanelets l containing (x, y) of angle_l
+
+    Outside every lanelet: angle_l of the nearest lanelet (the corridor set excludes those
+    points anyway). The edge |yaw - psi_l| = limit is excluded (`edge`). Combined with the
+    corridor (intersection: max) it gives the zero level of min_l max(inside_l, angle_l)
+    without the zeros of inside_l on the boundaries between adjacent lanelets.
+
+    lanelets: dicts with 'polygon' and 'centre' (n, 2). x, y, yaw broadcastable (e.g.
+    impl.axis_vec('x'), ('y'), ('yaw')); returns their broadcast shape.
+    """
+    x, y, yaw = (np.asarray(v, dtype=float) for v in (x, y, yaw))
+    best = nearest = None
+    for l in lanelets:
+        inside = corridor_value(x, y, l['polygon'])                  # (x, y) shape
+        delta = (yaw - lane_direction(x, y, l['centre']) + np.pi) % (2 * np.pi) - np.pi
+        angle = np.abs(delta) - limit + edge
+        if best is None:
+            best = np.where(inside <= 0, angle, np.inf)
+            nearest, nearest_angle = inside, angle
+        else:
+            best = np.minimum(best, np.where(inside <= 0, angle, np.inf))
+            closer = inside < nearest
+            nearest_angle = np.where(closer, angle, nearest_angle)
+            nearest = np.minimum(nearest, inside)
+    return np.where(np.isinf(best), nearest_angle, best)
 
 
 def _check(step=0.6,out=Path('results/task_spec/corridor_check.png')):

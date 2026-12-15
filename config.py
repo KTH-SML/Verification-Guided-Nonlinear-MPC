@@ -56,6 +56,8 @@ if SCENARIO not in SCENARIOS:
 #   LONG_TARGET_DEPTH    target: band this deep on the right edge of the window (m)
 #   LONG_TARGET_Y        (y_lo, y_hi) of that band (m); None: whole window height
 #   LONG_TARGET_LENGTH   task_spec target: last metres of the lanelets closest to the goal (m)
+#   HEADING_LIMIT        task_spec: |yaw - lane direction| < HEADING_LIMIT in the safe region
+#                        (rad; None: no constraint)
 #   LONG_REUSE           reuse the previous set when the window has not moved
 #   (once GOAL is inside the window, it is the target)
 #
@@ -305,6 +307,7 @@ elif SCENARIO == 'task_spec':
     LONG_SET_SPACING   = 2.6    # s
     LONG_DELAY         = 2.6    # s
     LONG_TARGET_LENGTH = 2.0    # m of lanelet: same target size on every lanelet
+    HEADING_LIMIT      = pi / 2 # rad: never more than 90 deg from the lane (edge excluded)
     LONG_REUSE         = True
 
     # Mission: the whole route (the horizon above is for one window), HORIZON_FACTOR times
@@ -392,6 +395,7 @@ def run(registry):
             long_target_depth  = globals().get('LONG_TARGET_DEPTH'),
             long_target_y      = globals().get('LONG_TARGET_Y'),
             long_target_length = globals().get('LONG_TARGET_LENGTH'),
+            heading_limit      = globals().get('HEADING_LIMIT'),
         ),
         # MPC
         controller = dict(

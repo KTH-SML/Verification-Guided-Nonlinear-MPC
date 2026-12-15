@@ -154,8 +154,9 @@ Three scenarios are defined in `config.py`:
   (default `task_spec/set_ESP_Toledo-22_1_T-1.json`: the ESP_Toledo-22_1_T-1 two-lane
   roundabout from the CommonRoad scenario database, from the north-west entry to the
   south-west exit). The safe region is the union of the corridor lanelets, the lanelets on
-  some drive from the start to the goal (outside them is unsafe). Map, start and goal come
-  from the file; no obstacles.
+  some drive from the start to the goal (outside them is unsafe), with the heading within
+  `HEADING_LIMIT` (90 deg, edge excluded) of the driving direction of a lanelet the car is
+  on: no wrong way, no U-turn. Map, start and goal come from the file; no obstacles.
   The long-horizon window (`LONG_WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
   long-horizon set) moves with the car; its target is the corridor lanelet in the window
   with the shortest time to the goal (each lanelet driven at the smaller of the vehicle's
@@ -163,7 +164,7 @@ Three scenarios are defined in `config.py`:
   `LONG_TARGET_LENGTH` (2 m) inside the window, so every target has the same size; on the
   goal lanelet the car has to stop. `LONG_WINDOW_SIZE = None`: the window is the whole map
   (12.7 M cells with the default file, about 8 GB per set). Only the rear axle is kept inside
-  the lanelets, and there is no driving direction yet.
+  the lanelets.
 
   The JSON is written by `task_spec/build_task_spec.py`, which needs its own environment
   (CommonRoad tools, `task_spec/requirements.txt`); `SCENARIO=task_spec` itself only needs
