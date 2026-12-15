@@ -100,8 +100,8 @@ class Verifier:
 
         # ==== Obstacles and task specification ====
         self.OBSTACLES = cfg['obstacles']
-        # Map exported by task_spec (JSON): corridor (union of the lanelets of the set, outside
-        # is unsafe), and every lanelet of the set with its steps to the goal, polygon and
+        # Map exported by task_spec (JSON): corridor (union of the corridor lanelets, outside
+        # is unsafe), and every corridor lanelet with its steps to the goal, polygon and
         # centre line (long-horizon targets, see _step_target). None for the other scenarios.
         self.TASK_SPEC = None
         if cfg.get('task_spec'):
@@ -939,7 +939,7 @@ class Verifier:
             LONG_TARGET_DEPTH along the right edge of the window (direction of travel),
             outside the obstacles, restricted to LONG_TARGET_Y (e.g. the right lane). If a
             static obstacle covers that band, the band uses the whole window height.
-            With a task_spec map, the target is always the lanelets of the set in the window
+            With a task_spec map, the target is always the corridor lanelets in the window
             with the fewest steps to the goal, only the last LONG_TARGET_LENGTH metres of
             them inside the window (see _step_target): stopped with 0 steps (the goal).
         """
@@ -970,7 +970,7 @@ class Verifier:
         target_is_goal = bx[0] <= gx and gx + gw <= bx[1] and by[0] <= gy and gy + gh <= by[1]
         if spec is not None:
             # ---- task_spec map: lanelets ----
-            # task_spec map: the lanelets of the set in the window with the fewest steps to the
+            # task_spec map: the corridor lanelets in the window with the fewest steps to the
             # goal, only their last LONG_TARGET_LENGTH metres inside the window. 0 steps: the
             # goal lanelets, stopped; otherwise an intermediate target, any speed.
             steps, pieces, target_rect, target_mask = self._step_target(window)
@@ -1008,7 +1008,7 @@ class Verifier:
 
     def _step_target(self, window, sample=0.25):
         """
-        Target of a long-horizon window on a task_spec map: the lanelets of the set with the
+        Target of a long-horizon window on a task_spec map: the corridor lanelets with the
         fewest steps to the goal that have a piece of LONG_TARGET_LENGTH metres of centre line
         inside the window (all of them in case of a tie, e.g. both lanes of a ring).
 

@@ -153,19 +153,24 @@ Three scenarios are defined in `config.py`:
 - `task_spec`: the same car on a real map, read from a JSON file exported by `task_spec/`
   (default `task_spec/set_ESP_Toledo-22_1_T-1.json`: the ESP_Toledo-22_1_T-1 two-lane
   roundabout from the CommonRoad scenario database, from the north-west entry to the
-  south-west exit). The safe region is the union of the lanelets from which the goal can be
-  reached (outside them is unsafe). Map, start and goal come from the file; no obstacles.
+  south-west exit). The safe region is the union of the corridor lanelets, the lanelets on
+  some drive from the start to the goal (outside them is unsafe). Map, start and goal come
+  from the file; no obstacles.
   The long-horizon window (`LONG_WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
-  long-horizon set) moves with the car; its target is the lanelet of the set in the window
+  long-horizon set) moves with the car; its target is the corridor lanelet in the window
   with the fewest steps to the goal, only its last `LONG_TARGET_LENGTH` (5 m) inside the
   window, so every target has the same size; on the goal lanelet (0 steps) the car has to
   stop. `LONG_WINDOW_SIZE = None`: the window is the whole map (12.7 M cells with the default
   file, about 8 GB per set). Only the rear axle is kept inside the lanelets, and there is
   no driving direction yet.
 
-  The JSON is written by `task_spec/example_reachable.py`, which needs its own environment
+  The JSON is written by `task_spec/build_task_spec.py`, which needs its own environment
   (CommonRoad tools, `task_spec/requirements.txt`); `SCENARIO=task_spec` itself only needs
-  the main one.
+  the main one. Without arguments it writes the default file; for another map, start or goal:
+
+  ```bash
+  python -m task_spec.build_task_spec --scenario MAP.xml --start ID --goal ID --out TASK.json
+  ```
 
 The main options are in `config.py`. Among them:
 

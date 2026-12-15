@@ -1,6 +1,6 @@
 """
-Lanelet set exported by task_spec (task_spec/export.py) on the verifier side: numpy and
-matplotlib only, no CommonRoad.
+Task specification written by task_spec (task_spec/build_task_spec.py), on the verifier side:
+numpy and matplotlib only, no CommonRoad.
 
     load_task_spec(path)                     the JSON file, with the corridor rings as arrays
     corridor_value(x, y, exterior, holes)    signed distance to the corridor (m): < 0 inside

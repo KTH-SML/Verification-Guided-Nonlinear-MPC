@@ -1,10 +1,14 @@
 """
-Lanelets from which the goal can be reached, starting from the vehicle position.
+Lanelet graph of a CommonRoad map, and the corridor lanelets of a task: the lanelets the
+vehicle can drive on from the start lanelets to the goal lanelets.
 
-A lanelet belongs to the set if some drive start -> lanelet -> goal exists, with any number of
-laps around a roundabout:
+A lanelet is a corridor lanelet if some drive start -> lanelet -> goal exists, with any number
+of laps around a roundabout:
 
-    set = (lanelets reachable from the start) ∩ (lanelets from which the goal is reachable)
+    corridor lanelets = downstream(start) ∩ upstream(goal)
+
+    downstream(ids)   the lanelets ids and every lanelet that can be driven to from them
+    upstream(ids)     the lanelets ids and every lanelet from which one of them can be driven to
 
 The graph is the one the CommonRoad Route Planner searches: successor edges and lane changes
 to every same-direction neighbour (line markings are ignored, i.e. no walls).
@@ -31,19 +35,19 @@ def lanelet_graph(net):
     return NetworkxRoutePlanner(net, logging.getLogger(__name__))._digraph
 
 
-def reachable_from(graph, start_ids):
-    """Start lanelets and every lanelet reachable from them."""
-    return set(start_ids).union(*(nx.descendants(graph, s) for s in start_ids))
+def downstream(graph, ids):
+    """The lanelets ids and every lanelet that can be driven to from them."""
+    return set(ids).union(*(nx.descendants(graph, i) for i in ids))
 
 
-def leading_to(graph, goal_ids):
-    """Goal lanelets and every lanelet from which one of them is reachable."""
-    return set(goal_ids).union(*(nx.ancestors(graph, g) for g in goal_ids))
+def upstream(graph, ids):
+    """The lanelets ids and every lanelet from which one of them can be driven to."""
+    return set(ids).union(*(nx.ancestors(graph, i) for i in ids))
 
 
-def reachable_set(graph, start_ids, goal_ids):
-    """Lanelets on some drive from the start lanelets to the goal lanelets."""
-    return sorted(reachable_from(graph, start_ids) & leading_to(graph, goal_ids))
+def corridor_lanelets(graph, start_ids, goal_ids):
+    """Lanelets on some drive from the start lanelets to the goal lanelets (sorted ids)."""
+    return sorted(downstream(graph, start_ids) & upstream(graph, goal_ids))
 
 
 def steps_to_goal(graph, goal_ids, lanelets):
@@ -55,9 +59,9 @@ def steps_to_goal(graph, goal_ids, lanelets):
     return {lid: steps[lid] for lid in lanelets}
 
 
-def draw(ax, net, reachable, goal_ids, position, heading, limits, title='', steps=None):
-    """All lanelets (grey), the set (green), the goal (blue), ids, start (orange).
-    steps (optional): {lanelet id: steps to the goal}; then the set is coloured by the
+def draw_corridor(ax, net, corridor, goal_ids, position, heading, limits, title='', steps=None):
+    """All lanelets (grey), the corridor lanelets (green), the goal (blue), ids, start (orange).
+    steps (optional): {lanelet id: steps to the goal}; then the corridor is coloured by the
     steps (light = close to the goal, dark = far), with a colour bar, and the steps are
     written under the ids."""
     renderer = MPRenderer(ax=ax, plot_limits=limits)
@@ -65,7 +69,7 @@ def draw(ax, net, reachable, goal_ids, position, heading, limits, title='', step
     params.fill_lanelet = True
     layers = [([l.lanelet_id for l in net.lanelets], GREY, 20)]
     if steps is None:
-        layers += [(reachable, GREEN, 30), (goal_ids, BLUE, 40)]
+        layers += [(corridor, GREEN, 30), (goal_ids, BLUE, 40)]
     for ids, colour, z in layers:
         params.facecolor = colour
         params.zorder = z
@@ -95,7 +99,7 @@ def draw(ax, net, reachable, goal_ids, position, heading, limits, title='', step
                 label += f'\n{steps[lanelet.lanelet_id]}'
             ax.text(*c, label, fontsize=5, ha='center', va='center',
                     zorder=90, clip_on=True,
-                    color=('black' if lanelet.lanelet_id not in reachable
+                    color=('black' if lanelet.lanelet_id not in corridor
                            else 'white' if steps is None or lanelet.lanelet_id in dark
                            else 'black'))
     size = 0.04 * max(x1 - x0, y1 - y0)

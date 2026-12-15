@@ -276,7 +276,7 @@ elif SCENARIO == 'task_spec':
     SAFETY_SLACK_L2 = 1e2
 
     # Everything else comes from the JSON file: map, corridor (safe region), goal, start.
-    # The corridor is the union of the lanelets of the set; outside it is unsafe
+    # The corridor is the union of the corridor lanelets; outside it is unsafe
     # (verifier.build_env). Coordinates are those of the file (CommonRoad - origin).
     TASK_SPEC = os.environ.get('TASK_SPEC', os.path.join(
         os.path.dirname(os.path.abspath(__file__)), 'task_spec', 'set_ESP_Toledo-22_1_T-1.json'))
