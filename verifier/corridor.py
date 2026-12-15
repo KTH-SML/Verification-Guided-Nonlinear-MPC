@@ -101,6 +101,46 @@ def route_length(data):
     raise ValueError('the goal cannot be reached from the start in the exported set')
 
 
+def time_to_goal(data, max_vel):
+    """
+    Shortest time (s) from the start of every lanelet of the file to the end of a goal lanelet,
+    driving each lanelet at v = min(max_vel, its speed limit) (max_vel without a limit):
+
+        t(l) = length(l) / v(l)
+        T(goal) = t(goal)
+        T(l)    = min( t(l) + T(successor),  T(same-direction neighbour) )
+
+    Dijkstra backward from the goal: moving to a successor costs the time of the lanelet left
+    behind, a lane change costs nothing (as in route_length). Returns {lanelet id: T}.
+    """
+    import heapq
+    by_id = {l['id']: l for l in data['lanelets']}
+    t = {}
+    for i, l in by_id.items():
+        length = float(np.sum(np.linalg.norm(np.diff(np.asarray(l['center']), axis=0), axis=1)))
+        limit = l.get('speed_limit')
+        t[i] = length / (max_vel if limit is None else min(max_vel, limit))
+    # reverse edges: w -> (u, cost) for every edge u -> w
+    back = {i: [] for i in by_id}
+    for u, l in by_id.items():
+        for w in l['successors']:
+            back[w].append((u, t[u]))
+        for w in (l['left'], l['right']):
+            if w is not None:
+                back[w].append((u, 0.0))
+    queue = [(t[g], g) for g in data['goal']['lanelets'] if g in by_id]
+    T = {}
+    while queue:
+        d, w = heapq.heappop(queue)
+        if w in T:
+            continue
+        T[w] = d
+        for u, cost in back[w]:
+            if u not in T:
+                heapq.heappush(queue, (d + cost, u))
+    return T
+
+
 def centre_arclength(x, y, centre, chunk=4096):
     """
     Position of the points (x, y) along the centre line `centre` (n, 2): arc length (m) of

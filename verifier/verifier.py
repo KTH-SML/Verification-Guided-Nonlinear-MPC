@@ -17,7 +17,7 @@ from pyspect.systems.hj_reachability.bicycle4d import Bicycle4D
 
 import jax
 
-from verifier.corridor import corridor_value, lanelet_piece_value, load_task_spec
+from verifier.corridor import corridor_value, lanelet_piece_value, load_task_spec, time_to_goal
 from verifier.obstacles import (crossing_events, footprint_extents, follows_path, path_interval,
                                 path_disks, disk_value)
 from log import log, rule
@@ -101,19 +101,24 @@ class Verifier:
         # ==== Obstacles and task specification ====
         self.OBSTACLES = cfg['obstacles']
         # Map exported by task_spec (JSON): corridor (union of the corridor lanelets, outside
-        # is unsafe), and every corridor lanelet with its steps to the goal, polygon and
-        # centre line (long-horizon targets, see _step_target). None for the other scenarios.
+        # is unsafe), and every corridor lanelet with its time to the goal (driving each
+        # lanelet at min(MAX_VEL, its speed limit), see corridor.time_to_goal), polygon and
+        # centre line (long-horizon targets, see _step_target). The goal lanelets first, then
+        # by time to the goal. None for the other scenarios.
         self.TASK_SPEC = None
         if cfg.get('task_spec'):
             spec = load_task_spec(cfg['task_spec'])
+            ttg = time_to_goal(spec, self.MAX_VEL)
+            goal = set(spec['goal']['lanelets'])
             self.TASK_SPEC = dict(path=cfg['task_spec'],
                                   exterior=spec['corridor']['exterior'],
                                   holes=spec['corridor']['holes'],
-                                  lanelets=sorted((dict(id=l['id'], steps=l['steps'],
+                                  lanelets=sorted((dict(id=l['id'], time=ttg[l['id']],
+                                                        goal=l['id'] in goal,
                                                         polygon=np.asarray(l['polygon'], dtype=float),
                                                         centre=np.asarray(l['center'], dtype=float))
                                                    for l in spec['lanelets']),
-                                                  key=lambda l: l['steps']))
+                                                  key=lambda l: (not l['goal'], l['time'])))
         self.DYN_OBS = cfg['dynamic_obstacles']
         # Body of the vehicle (None length: point vehicle, obstacles not inflated)
         self.VEHICLE = cfg.get('vehicle')
@@ -939,8 +944,8 @@ class Verifier:
             outside the obstacles, restricted to LONG_TARGET_Y (e.g. the right lane). If a
             static obstacle covers that band, the band uses the whole window height.
             With a task_spec map, the target is always the corridor lanelets in the window
-            with the fewest steps to the goal, only the last LONG_TARGET_LENGTH metres of
-            them inside the window (see _step_target): stopped with 0 steps (the goal).
+            with the shortest time to the goal, only the last LONG_TARGET_LENGTH metres of
+            them inside the window (see _step_target): stopped on a goal lanelet.
         """
         # ==== Window box ====
         (x_lo, x_hi), (y_lo, y_hi) = window
@@ -969,18 +974,17 @@ class Verifier:
         target_is_goal = bx[0] <= gx and gx + gw <= bx[1] and by[0] <= gy and gy + gh <= by[1]
         if spec is not None:
             # ---- task_spec map: lanelets ----
-            # task_spec map: the corridor lanelets in the window with the fewest steps to the
-            # goal, only their last LONG_TARGET_LENGTH metres inside the window. 0 steps: the
-            # goal lanelets, stopped; otherwise an intermediate target, any speed.
-            steps, pieces, target_rect, target_mask = self._step_target(window)
+            # task_spec map: the corridor lanelets in the window with the shortest time to the
+            # goal, only their last LONG_TARGET_LENGTH metres inside the window. Goal lanelets:
+            # stopped; otherwise an intermediate target, any speed.
+            ttg, target_is_goal, pieces, target_rect, target_mask = self._step_target(window)
             target_loc = Inter(ImplicitSet(lambda impl: np.min([lanelet_piece_value(
                 impl.axis_vec('x'), impl.axis_vec('y'), l['polygon'], l['centre'], s0, s1)
                 for l, s0, s1 in pieces], axis=0)), safe_region)
-            target_is_goal = steps == 0
             if target_is_goal:
                 # (vel <= 1e-3 keeps only the vel = 0 grid nodes)
                 target_loc = Inter(target_loc, BoundedSet(vel=(..., 1e-3)))
-            target_lanelets = dict(steps=steps, pieces=[(l['id'], s0, s1) for l, s0, s1 in pieces],
+            target_lanelets = dict(time=ttg, pieces=[(l['id'], s0, s1) for l, s0, s1 in pieces],
                                    mask=target_mask)
         elif target_is_goal:
             # ---- Final goal ----
@@ -1008,15 +1012,18 @@ class Verifier:
     def _step_target(self, window, sample=0.25):
         """
         Target of a long-horizon window on a task_spec map: the corridor lanelets with the
-        fewest steps to the goal that have a piece of LONG_TARGET_LENGTH metres of centre line
-        inside the window (all of them in case of a tie, e.g. both lanes of a ring).
+        shortest time to the goal that have a piece of LONG_TARGET_LENGTH metres of centre line
+        inside the window (all of them in case of a tie, e.g. both lanes of a ring: a lane
+        change costs no time). A goal lanelet with such a piece comes before any other lanelet,
+        so a neighbour of the goal lanelet (same time) is not a target together with it.
 
         Piece: the last LONG_TARGET_LENGTH metres (driving direction) of the last part of the
         centre line inside the window, 2 cells away from its edges. A shorter part inside
         the window (lanelet cut by the window edge, or a short connector lanelet) is not a
         target, so the target always has the same size; only a goal lanelet shorter than
         that, completely inside, is taken whole.
-        Returns (steps, [(lanelet, s_from, s_to)], rect, mask): mask = grid nodes (x, y) of the
+        Returns (time, is_goal, [(lanelet, s_from, s_to)], rect, mask): time to the goal of the
+        target lanelets (s), whether they are goal lanelets, mask = grid nodes (x, y) of the
         window in the pieces, rect = their bounding box (logs and animation).
         """
         # ==== Target pieces per lanelet ====
@@ -1025,8 +1032,8 @@ class Verifier:
         m = 2 * (x_hi - x_lo) / (nx - 1)
         length = self.LONG_TARGET_LENGTH
         best, pieces = None, []
-        for l in self.TASK_SPEC['lanelets']:                     # sorted by steps
-            if best is not None and l['steps'] > best:
+        for l in self.TASK_SPEC['lanelets']:                     # goal first, then by time
+            if best is not None and (l['goal'] != best[0] or l['time'] > best[1] + 1e-6):
                 break
             c = l['centre']
             arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))])
@@ -1039,13 +1046,14 @@ class Verifier:
             first = last
             while first > 0 and inside[first - 1]:
                 first -= 1
-            if l['steps'] == 0 and inside.all() and arc[-1] <= length:
+            if l['goal'] and inside.all() and arc[-1] <= length:
                 s0, s1 = 0.0, arc[-1]                            # whole (short) goal lanelet
             elif s[last] - s[first] >= length - 1e-9:
                 s0, s1 = s[last] - length, s[last]
             else:
                 continue
-            best = l['steps']
+            if best is None:
+                best = (l['goal'], l['time'])
             pieces.append((l, s0, s1))
 
         # ==== Grid mask and bounding box ====
@@ -1061,7 +1069,7 @@ class Verifier:
             raise ValueError(f'the target pieces {[(l["id"], s0, s1) for l, s0, s1 in pieces]} '
                              f'have no grid node in the window {window}')
         x0, x1, y0, y1 = x[ix, 0].min(), x[ix, 0].max(), y[0, iy].min(), y[0, iy].max()
-        return best, pieces, (x0, y0, x1 - x0, y1 - y0), mask
+        return best[1], best[0], pieces, (x0, y0, x1 - x0, y1 - y0), mask
 
     @staticmethod
     def _target_name(env):
@@ -1070,7 +1078,7 @@ class Verifier:
             t = env['target_lanelets']
             where = ', '.join(f"{i} [{s0:.1f}, {s1:.1f}] m" for i, s0, s1 in t['pieces'])
             return ('GOAL ' if env['target_is_goal'] else '') + \
-                f"lanelets {where} ({t['steps']} steps to the goal)"
+                f"lanelets {where} ({t['time']:.1f} s to the goal)"
         return 'GOAL' if env['target_is_goal'] else 'band'
 
     def _band_blocked(self, band_x, band_y, min_free=1.0):

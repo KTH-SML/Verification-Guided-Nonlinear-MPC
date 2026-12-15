@@ -19,7 +19,8 @@ Without arguments: the ESP_Toledo-22_1_T-1 two-lane roundabout, from the north-w
 (the default map of SCENARIO=task_spec).
 
 The vehicle starts in the middle of the start lanelet, heading along the lane. The figure
-shows the corridor lanelets coloured by their steps to the goal.
+shows the corridor lanelets coloured by their time to the goal, the key the verifier orders
+them by (verifier/corridor.py, time_to_goal), at v = min(MAX_VEL, speed limit).
 
 JSON file (readable with the standard library and numpy only: no CommonRoad, no shapely).
 Frame: the CommonRoad coordinates are shifted by `origin` (lower-left corner of the corridor,
@@ -36,7 +37,9 @@ Content:
     corridor            union of the corridor lanelets: exterior [[x, y], ...] and holes
                         [[[x, y], ...], ...] (e.g. the central island of a roundabout)
     lanelets            one entry per corridor lanelet:
-        id, steps       lanelet id, steps to the goal
+        id, steps       lanelet id, steps to the goal (number of edges; for information,
+                        the verifier orders the lanelets by time to the goal)
+        speed_limit     speed limit of the lanelet (m/s, MAX_SPEED traffic sign), null if none
         polygon         boundary [[x, y], ...]
         center          centre line [[x, y], ...], in the driving direction
         successors      successors that are corridor lanelets
@@ -53,8 +56,9 @@ from shapely.ops import unary_union
 
 from commonroad.common.file_reader import CommonRoadFileReader
 
+from verifier.corridor import time_to_goal
 from task_spec.lanelet_graph import (compass, corridor_lanelets, draw_corridor, draw_map, entries_exits,
-                                     lanelet_graph, lanelet_length, steps_to_goal)
+                                     lanelet_graph, lanelet_length, speed_limit, steps_to_goal)
 
 SCENARIO = Path(__file__).parent / 'scenarios' / 'ESP_Toledo-22_1_T-1.xml'
 START_LANELET = 61605                          # north-west entry
@@ -62,6 +66,7 @@ GOAL_LANELETS = [61882]                        # south-west exit (a quarter lap)
 OUT = Path('task_spec/set_ESP_Toledo-22_1_T-1.json')
 PLOT = Path('results/task_spec/corridor_lanelets.png')
 MAP_DIR = Path('results/task_spec')               # <scenario id>_map.png
+MAX_VEL = 6.0                                  # m/s, vehicle (MAX_VEL_VERIFIER, config.py), figure only
 PLOT_MARGIN = 10.0                             # m around the corridor in the figure
 DECIMALS = 3                                   # mm in the JSON file
 
@@ -102,6 +107,7 @@ def write_task_spec(path, scenario_id, net, start_ids, position, heading, goal_i
         lanelets.append(dict(
             id=i,
             steps=steps[i],
+            speed_limit=speed_limit(net, lanelet),
             polygon=_points(lanelet.polygon.vertices, origin),
             center=_points(lanelet.center_vertices, origin),
             successors=[s for s in lanelet.successor if s in steps],
@@ -139,6 +145,8 @@ def parse_args():
     p.add_argument('--out', type=Path, default=OUT, help='JSON file for the verifier')
     p.add_argument('--plot', type=Path, default=PLOT, help='figure of the corridor lanelets')
     p.add_argument('--no-plot', action='store_true', help='do not draw the corridor figure')
+    p.add_argument('--max-vel', type=float, default=MAX_VEL,
+                   help='vehicle maximum speed (m/s) for the time to the goal in the figure')
     args = p.parse_args()
     if (args.start is None) != (args.goal is None):
         p.error('--start and --goal go together')
@@ -206,6 +214,12 @@ def main():
     print(f'task specification -> {args.out} (origin {data["origin"]}, size {data["size"]} m, '
           f'{len(data["lanelets"])} lanelets, corridor with {len(data["corridor"]["holes"])} holes)')
 
+    # ==== Time to the goal (as in the verifier) ====
+    times = time_to_goal(data, args.max_vel)
+    print(f'time to the goal (s, v = min({args.max_vel} m/s, speed limit)):')
+    for lid, t in sorted(times.items(), key=lambda kv: kv[1]):
+        print(f'  {t:5.1f}  {lid}')
+
     # ==== Figure ====
     if not args.no_plot:
         # limits: corridor bounding box plus PLOT_MARGIN (CommonRoad frame)
@@ -215,7 +229,8 @@ def main():
         fig, ax = plt.subplots(figsize=(9, 9))
         draw_corridor(ax, net, corridor, args.goal, position, heading, limits,
                       f'{scenario.scenario_id}: corridor lanelets from lanelet {args.start} '
-                      f'to {args.goal} (id / steps to the goal)', steps=steps)
+                      f'to {args.goal} (id / time to the goal at v = min({args.max_vel:g} m/s, '
+                      'speed limit))', times=times)
         args.plot.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(args.plot, dpi=130, bbox_inches='tight')
         print(f'figure -> {args.plot}')

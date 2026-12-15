@@ -26,8 +26,8 @@ from commonroad.visualization.mp_renderer import MPRenderer
 from commonroad_route_planner.planners.networkx import NetworkxRoutePlanner
 
 GREY, GREEN, BLUE, ORANGE = '#d9d9d9', '#469d89', '#3d5a80', '#ee6c4d'
-# one-hue ramp for the steps to the goal: light = close, dark = far
-STEPS_RAMP = ['#84b9f3', '#519ced', '#257de0', '#1b64be', '#0f4a96', '#0e3d7e']
+# one-hue ramp for the time to the goal: light = close, dark = far
+TIME_RAMP = ['#84b9f3', '#519ced', '#257de0', '#1b64be', '#0f4a96', '#0e3d7e']
 
 
 def lanelet_graph(net):
@@ -62,6 +62,16 @@ def steps_to_goal(graph, goal_ids, lanelets):
 def lanelet_length(lanelet):
     """Length of the centre line (m)."""
     return float(np.linalg.norm(np.diff(lanelet.center_vertices, axis=0), axis=1).sum())
+
+
+def speed_limit(net, lanelet):
+    """Speed limit of the lanelet (m/s): the smallest MAX_SPEED traffic sign that refers to it
+    (any country), None if it has none."""
+    limits = [float(e.additional_values[0])
+              for ts in (net.find_traffic_sign_by_id(i) for i in lanelet.traffic_signs)
+              for e in ts.traffic_sign_elements
+              if e.traffic_sign_element_id.name == 'MAX_SPEED' and e.additional_values]
+    return min(limits) if limits else None
 
 
 def compass(lanelet, at_end):
@@ -119,16 +129,16 @@ def draw_map(ax, net, title=''):
     ax.set_title(title, fontsize=9)
 
 
-def draw_corridor(ax, net, corridor, goal_ids, position, heading, limits, title='', steps=None):
+def draw_corridor(ax, net, corridor, goal_ids, position, heading, limits, title='', times=None):
     """All lanelets (grey), the corridor lanelets (green), the goal (blue), ids, start (orange).
-    steps (optional): {lanelet id: steps to the goal}; then the corridor is coloured by the
-    steps (light = close to the goal, dark = far), with a colour bar, and the steps are
-    written under the ids."""
+    times (optional): {lanelet id: time to the goal (s)}; then the corridor is coloured by the
+    time (light = close to the goal, dark = far), with a colour bar, the goal is outlined in
+    black and the times are written under the ids."""
     renderer = MPRenderer(ax=ax, plot_limits=limits)
     params = renderer.draw_params.lanelet_network.lanelet
     params.fill_lanelet = True
     layers = [([l.lanelet_id for l in net.lanelets], GREY, 20)]
-    if steps is None:
+    if times is None:
         layers += [(corridor, GREEN, 30), (goal_ids, BLUE, 40)]
     for ids, colour, z in layers:
         params.facecolor = colour
@@ -137,30 +147,31 @@ def draw_corridor(ax, net, corridor, goal_ids, position, heading, limits, title=
             [net.find_lanelet_by_id(lid) for lid in ids]).draw(renderer)
     renderer.render()
     dark = set()
-    if steps is not None:
-        n = max(steps.values())
-        cmap = mpl.colors.LinearSegmentedColormap.from_list('steps', STEPS_RAMP, N=n + 1)
-        norm = mpl.colors.BoundaryNorm(np.arange(-0.5, n + 1.5), cmap.N)
-        for lid, k in steps.items():
+    if times is not None:
+        cmap = mpl.colors.LinearSegmentedColormap.from_list('time', TIME_RAMP)
+        norm = mpl.colors.Normalize(0.0, max(times.values()))
+        for lid, t in times.items():
             ax.add_patch(Polygon(net.find_lanelet_by_id(lid).polygon.vertices,
-                                 facecolor=cmap(norm(k)), edgecolor='white', lw=0.4,
+                                 facecolor=cmap(norm(t)), edgecolor='white', lw=0.4,
                                  zorder=30))
-            if k > n / 2:
+            if norm(t) > 0.5:
                 dark.add(lid)
-        bar = ax.figure.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax,
-                                 shrink=0.6, ticks=range(0, n + 1, 2))
-        bar.set_label('steps to the goal')
+        for lid in goal_ids:
+            ax.add_patch(Polygon(net.find_lanelet_by_id(lid).polygon.vertices, fill=False,
+                                 edgecolor='black', lw=1.2, zorder=31))
+        bar = ax.figure.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6)
+        bar.set_label('time to the goal (s)')
     x0, x1, y0, y1 = limits
     for lanelet in net.lanelets:
         c = lanelet.center_vertices[len(lanelet.center_vertices) // 2]
         if x0 <= c[0] <= x1 and y0 <= c[1] <= y1:
             label = str(lanelet.lanelet_id)
-            if steps is not None and lanelet.lanelet_id in steps:
-                label += f'\n{steps[lanelet.lanelet_id]}'
+            if times is not None and lanelet.lanelet_id in times:
+                label += f'\n{times[lanelet.lanelet_id]:.1f} s'
             ax.text(*c, label, fontsize=5, ha='center', va='center',
                     zorder=90, clip_on=True,
                     color=('black' if lanelet.lanelet_id not in corridor
-                           else 'white' if steps is None or lanelet.lanelet_id in dark
+                           else 'white' if times is None or lanelet.lanelet_id in dark
                            else 'black'))
     size = 0.04 * max(x1 - x0, y1 - y0)
     ax.plot(*position, 'o', color=ORANGE, ms=7, zorder=100)
