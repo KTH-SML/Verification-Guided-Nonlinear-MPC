@@ -271,7 +271,7 @@ elif SCENARIO == 'task_spec':
 
     # MPC
     MPC_TIMESTEP    = 0.1   # s
-    MPC_N           = 6     # steps -> 0.6 s
+    MPC_N           = 8     # steps -> 0.8 s
     Qhj             = 1.0
     SAFETY_MARGIN   = 0.2
     SAFETY_SLACK_L1 = 1e3
@@ -323,13 +323,39 @@ elif SCENARIO == 'task_spec':
     # t_start (at the start of the first lanelet) or at=(lanelet, time) (at the start of
     # that lanelet). Converted to paths (verifier/corridor.py, lanelet_road_user).
     TRAFFIC = {
+        # Route of the vehicle: 61605 (start) -> 61907 (entry) -> 61441 -> 61770 -> 61620
+        # -> 61878 (exit lane) -> 61432 -> 61882 (goal). No road user comes from behind on
+        # its lanes (they do not react: one faster than the vehicle would run into it).
         'ESP_Toledo-22_1_T-1': [
-            # outer lane of the ring, from the north to the south-east exit: it reaches the
-            # entry merge (start of 61441) together with the car, which has to give way
+            # 1. outer lane of the ring, at the entry merge (start of 61441) together with
+            #    the vehicle, which has to give way; it stays on the ring
             dict(name='ring car', speed=5.0, length=4.5, width=1.8,
                  lanelets=[61477, 61743, 61416, 61906, 61441, 61770, 61620, 61879, 61486,
                            61893, 61519, 61930],
                  at=(61441, 4.5)),
+            # 2. inner lane of the ring, side by side with the ring car: no gap on the
+            #    inner lane either
+            dict(name='inner ring car', speed=5.0, length=4.5, width=1.8,
+                 lanelets=[61476, 61741, 61415, 61905, 61440, 61769, 61619, 61877, 61485,
+                           61892, 61518, 61927],
+                 at=(61440, 4.5)),
+            # 3. slow car ahead on the outer lane, through the merge before the vehicle;
+            #    it takes the same exit lane, then the other branch (61883, not the goal)
+            dict(name='slow exit car', speed=4.0, length=4.5, width=1.8,
+                 lanelets=[61743, 61416, 61906, 61441, 61770, 61620, 61878, 61432, 61883,
+                           61409],
+                 at=(61441, 2.0)),
+            # 4. lead car on the same road as the vehicle, well ahead: through the goal
+            #    lanelet and past its end (61448) before the vehicle gets there
+            dict(name='lead car', speed=5.0, length=4.5, width=1.8,
+                 lanelets=[61743, 61416, 61906, 61441, 61770, 61620, 61878, 61432, 61882,
+                           61448],
+                 at=(61882, 9.0)),
+            # 5. oncoming car on the south-west entry (61837, next to the goal lanelet),
+            #    past the goal before the vehicle stops there; it enters the ring
+            dict(name='oncoming car', speed=4.0, length=4.5, width=1.8,
+                 lanelets=[61447, 61837, 61452, 61786, 61519, 61930],
+                 at=(61837, 8.5)),
         ],
     }
     DYN_OBSTACLES = [lanelet_road_user(_spec, u) for u in TRAFFIC.get(_spec['scenario'], [])]

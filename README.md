@@ -159,8 +159,9 @@ Three scenarios are defined in `config.py`:
   on: no wrong way, no U-turn. Map, start and goal come from the file. Moving road users
   are given per map in `TRAFFIC` (`config.py`): a sequence of lanelets of the map, a
   constant speed and a time (`t_start`, or `at=(lanelet, time)`: at the start of that
-  lanelet then); the default map has a car on the outer lane of the ring that reaches the
-  entry together with the vehicle, which has to give way.
+  lanelet then). The default map has five: two cars side by side on the ring that reach
+  the entry together with the vehicle (it has to give way), a slow car ahead on its exit
+  lane, a lead car past the goal before it, and an oncoming car next to the goal lanelet.
   The long-horizon window (`LONG_WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
   long-horizon set) moves with the car; its target is the corridor lanelet in the window
   with the shortest time to the goal (each lanelet driven at the smaller of the vehicle's
