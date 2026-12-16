@@ -8,6 +8,7 @@ import time as tm
 import os
 import shutil
 
+from scipy.interpolate import RegularGridInterpolator
 from tqdm import tqdm
 
 from controller.controller import Controller
@@ -103,6 +104,7 @@ class Animation:
         3) real VF slice in (yaw, vel)
         4) time vs HJ cost
         5) zoom: current point + predicted trajectory + -∇V arrows
+        6) time-to-reach map of the MPC cost (around the vehicle) + -∇TTR arrows
  
         Parameters
         ----------
@@ -186,8 +188,8 @@ class Animation:
         ])
  
         # layout: the map panel (whole map + long-horizon window + XY value function) as
-        # large as possible, three small panels (zoom, gradient slope, yaw-vel), the cost over
-        # time at the bottom. The map keeps its aspect ratio:
+        # large as possible, four small panels (zoom, time-to-reach, gradient slope, yaw-vel),
+        # the cost over time at the bottom. The map keeps its aspect ratio:
         #   wide map (corridor, urban road): map over the whole width, small panels below it
         #   square map (task_spec): map on the left, small panels stacked on its right
         fig_w = 20.0
@@ -196,18 +198,18 @@ class Animation:
         if wide_map:
             top_h = float(np.clip((fig_w - 1.5) / aspect, 3.5, 11.0))
             fig = plt.figure(figsize=(fig_w, top_h + 3.6 + 2.2 + 2.4))
-            gs = fig.add_gridspec(3, 3, height_ratios=[top_h, 3.6, 2.2])
+            gs = fig.add_gridspec(3, 4, height_ratios=[top_h, 3.6, 2.2])
             ax1 = fig.add_subplot(gs[0, :])
-            ax5, ax2, ax3 = (fig.add_subplot(gs[1, k]) for k in range(3))
+            ax5, ax6, ax2, ax3 = (fig.add_subplot(gs[1, k]) for k in range(4))
             ax4 = fig.add_subplot(gs[2, :])
         else:
-            fig = plt.figure(figsize=(fig_w, 17.0))
-            gs = fig.add_gridspec(4, 2, width_ratios=[2.2, 1.0], height_ratios=[1, 1, 1, 0.6])
-            ax1 = fig.add_subplot(gs[0:3, 0])
-            ax5, ax2, ax3 = (fig.add_subplot(gs[k, 1]) for k in range(3))
-            ax4 = fig.add_subplot(gs[3, :])
-        # ax1 map, ax5 zoom + -∇V arrows, ax2 gradient slope per stage, ax3 yaw-vel,
-        # ax4 cost over time
+            fig = plt.figure(figsize=(fig_w, 20.0))
+            gs = fig.add_gridspec(5, 2, width_ratios=[2.0, 1.0], height_ratios=[1, 1, 1, 1, 0.7])
+            ax1 = fig.add_subplot(gs[0:4, 0])
+            ax5, ax6, ax2, ax3 = (fig.add_subplot(gs[k, 1]) for k in range(4))
+            ax4 = fig.add_subplot(gs[4, :])
+        # ax1 map, ax5 zoom + -∇V arrows, ax6 time-to-reach (MPC cost), ax2 gradient slope
+        # per stage, ax3 yaw-vel, ax4 cost over time
  
         # colorbar holder for ax2 — created once, never recreated
         _cbar_ax2 = None
@@ -637,6 +639,101 @@ class Animation:
             ax.grid(True, alpha=0.3)
  
         # ------------------------------------------------------------------
+        # Panel 6: time-to-reach map of the MPC cost
+        #   The MPC minimises TTR(x, y) of a long-horizon window (verifier.time_to_reach,
+        #   min over yaw and vel): rebuilt here from the saved XY projection of that set,
+        #   long_<v>_xy.npy = min over (yaw, vel) of V, shape (nt, nx, ny):
+        #       TTR = (nt - 1 - last time index with V <= 0) * dt,   never inside: whole horizon
+        #   (min over yaw, vel of the time-to-reach = time-to-reach of the min over yaw, vel).
+        #   Arrows: -∇TTR at the predicted states with the MPC's own approximation (linear
+        #   interpolation, central differences of half a cell): where the cost pushes.
+        # ------------------------------------------------------------------
+        ttr_cache = {}
+        ctl_timeline = self.registry.get('controller.timeline', {}) or {}
+        used_ttr = list(ctl_timeline.get('used_ttr', []))
+
+        def _ttr_map(version):
+            """(x grid, y grid, TTR (nx, ny), horizon) of long-horizon set `version`, or None."""
+            if version in ttr_cache:
+                return ttr_cache[version]
+            g = next((g for g in (long_timeline or []) if g['version'] == version), None)
+            if g is None or 'xy_path' not in g:
+                ttr_cache[version] = None
+                return None
+            Z = long_xy_cache.get(version)
+            if Z is None:
+                Z = long_xy_cache[version] = np.load(g['xy_path'])
+            inside = Z <= 0.0
+            nt = Z.shape[0]
+            last = nt - 1 - np.argmax(inside[::-1], axis=0)
+            ttr = (nt - 1 - last) * self.HJ_TIMESTEP
+            horizon = (nt - 1) * self.HJ_TIMESTEP
+            ttr = np.where(inside.any(axis=0), ttr, horizon)
+            gx, gy = _window_xy(g)
+            ttr_cache[version] = (gx, gy, ttr, horizon)
+            return ttr_cache[version]
+
+        def _plot_ttr_panel(ax, t, x, y, yaw, pred, frame):
+            if used_ttr:
+                version = used_ttr[min(frame, len(used_ttr) - 1)]
+            else:   # older runs: the long-horizon set of the short-horizon set in use
+                version = verifier_timeline[current_set_idx].get('long_version')
+            data = _ttr_map(version)
+            ax.set_title("Time-to-reach (MPC cost)")
+            if data is None:
+                return
+            gx, gy, ttr, horizon = data
+            half = 1.0 * self.SCALE
+            lx, ly = (x - half, x + half), (y - half, y + half)
+            reach = np.ma.masked_where(ttr >= horizon - 1e-9, ttr)
+            m = ax.pcolormesh(gx, gy, reach.T, cmap="magma_r", shading="nearest",
+                              vmin=0.0, vmax=horizon, zorder=1)
+            # never reaches the target in the horizon (outside the corridor, ...): grey
+            ax.pcolormesh(gx, gy, np.ma.masked_where(ttr < horizon - 1e-9, ttr).T,
+                          cmap=plt.matplotlib.colors.ListedColormap(["0.55"]), shading="nearest",
+                          zorder=1)
+            # iso-TTR lines every second, labelled: the colours alone are not readable
+            cs = ax.contour(gx, gy, reach.T, levels=np.arange(1.0, horizon, 1.0),
+                            colors="white", linewidths=0.6, alpha=0.8, zorder=2)
+            ax.clabel(cs, fmt="%.0f s", fontsize=7, inline=True)
+            for poly in self.LANELETS:
+                ax.fill(*poly.T, fc="none", ec="white", lw=0.5, alpha=0.6, zorder=3)
+            _draw_dynamic_obstacle(ax, t)
+
+            f = RegularGridInterpolator((gx, gy), ttr, bounds_error=False, fill_value=None)
+            ex, ey = (gx[1] - gx[0]) / 2, (gy[1] - gy[0]) / 2
+
+            def grad(px, py):
+                return np.array([(f([[px + ex, py]]) - f([[px - ex, py]]))[0] / (2 * ex),
+                                 (f([[px, py + ey]]) - f([[px, py - ey]]))[0] / (2 * ey)])
+
+            ax.plot(x, y, "ro", markersize=8, zorder=7, label="current")
+            if pred is not None and len(pred) > 0:
+                ax.plot(pred[:, 0], pred[:, 1], color="orange", linestyle="--",
+                        linewidth=1.5, zorder=6, label="prediction")
+                for k in range(len(pred)):
+                    gk = grad(pred[k, 0], pred[k, 1])
+                    n = np.linalg.norm(gk)
+                    if n < 1e-9:
+                        continue
+                    d = -gk / n * 0.12 * half
+                    ax.annotate("", xy=(pred[k, 0] + d[0], pred[k, 1] + d[1]),
+                                xytext=(pred[k, 0], pred[k, 1]), zorder=8,
+                                arrowprops=dict(arrowstyle="-|>", color="cyan", lw=1.3))
+            # slope of the cost along the heading: < 0 = driving on lowers the cost
+            slope = grad(x, y) @ np.array([np.cos(yaw), np.sin(yaw)])
+            ax.set_title(f"Time-to-reach v{version} (MPC cost): {float(f([[x, y]])[0]):.2f} s\n"
+                         f"slope ahead {slope:+.2f} s/m (< 0: going on pays)", fontsize=10)
+            ax.set_xlim(lx)
+            ax.set_ylim(ly)
+            ax.set_aspect("equal", adjustable="box")
+            ax.set_xlabel("X")
+            ax.set_ylabel("Y")
+            ax.plot([], [], "s", color="0.55", label="target not reached")
+            _legend_below(ax)
+            return m
+
+        # ------------------------------------------------------------------
         # Save directory
         # ------------------------------------------------------------------
         if save_name is not None:
@@ -667,7 +764,7 @@ class Animation:
                 t0_vf = _entry['interval'][0]
                 vf_time_grid = t0_vf + np.arange(vf.shape[0]) * self.HJ_TIMESTEP
  
-            for ax in (ax1, ax2, ax3, ax4, ax5):
+            for ax in (ax1, ax2, ax3, ax4, ax5, ax6):
                 ax.clear()
  
             t, x, y, yaw, vel = real_path[frame_idx]
@@ -735,6 +832,11 @@ class Animation:
             # 5) Zoom: current point + -∇V arrows
             # ----------------------------------------------------------------
             _plot_zoom_panel(ax5, Z_xy_proj, t, x, y, yaw, pred, it)
+
+            # ----------------------------------------------------------------
+            # 6) Time-to-reach map of the MPC cost
+            # ----------------------------------------------------------------
+            _plot_ttr_panel(ax6, t, x, y, yaw, pred, frame_idx)
  
             fig.tight_layout()
  
@@ -760,7 +862,7 @@ class Animation:
                       writer=PillowWriter(fps=max(1, int(1000 / interval_ms))))
  
         pbar.close()
-        return fig, (ax1, ax2, ax3, ax4, ax5), anim
+        return fig, (ax1, ax2, ax3, ax4, ax5, ax6), anim
     
     def plot_timeline(self, save_path: str = "timeline.png") -> None:
         """
