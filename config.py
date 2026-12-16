@@ -53,6 +53,8 @@ if SCENARIO not in SCENARIOS:
 #   LONG_WINDOW_W, _H    size of the spatial window the set is solved on (m)
 #   LONG_WINDOW_SIZE     task_spec: (W, H) of the window (m); None: whole map, never moves
 #                        (the window is centred on the vehicle, shifted inside the map)
+#   LONG_WINDOW_AHEAD    task_spec: the window centre is this far ahead of the vehicle,
+#                        along its yaw (m); 0: centred on the vehicle
 #   LONG_TARGET_DEPTH    target: band this deep on the right edge of the window (m)
 #   LONG_TARGET_Y        (y_lo, y_hi) of that band (m); None: whole window height
 #   LONG_TARGET_LENGTH   task_spec target: last metres of the lanelets closest to the goal (m)
@@ -288,8 +290,10 @@ elif SCENARIO == 'task_spec':
     # edge is not on the grid edge).
     # Long-horizon window: LONG_WINDOW_SIZE = None -> the whole map: it never moves and its
     # target is always GOAL. (W, H) in m -> a window of that size placed around the vehicle
-    # (centred on it, shifted inside the map: verifier.place_window).
+    # (centred LONG_WINDOW_AHEAD ahead of it along its yaw, shifted inside the map:
+    # verifier.place_window). Behind the vehicle W / 2 - LONG_WINDOW_AHEAD stays in the window.
     LONG_WINDOW_SIZE = (40.0, 40.0)   # m (about 0.8 GB per long-horizon set: fits a 12 GB GPU)
+    LONG_WINDOW_AHEAD = 8.0           # m: the target up to W / 2 + 8 m ahead of the vehicle
     MAP_MARGIN = 2.0    # m
     GRID_STEP  = 0.6    # m in x and y (0.8 m is too coarse around a ring: the sets propagate too slowly)
     X0, Y0 = -MAP_MARGIN, -MAP_MARGIN
@@ -430,6 +434,7 @@ def run(registry):
             long_set_spacing   = LONG_SET_SPACING,
             long_delay         = LONG_DELAY,
             long_window_size   = (LONG_WINDOW_W, LONG_WINDOW_H),
+            long_window_ahead  = globals().get('LONG_WINDOW_AHEAD', 0.0),
             long_reuse         = LONG_REUSE,
             # target: band on the window edge ('corridor', 'urban_road') or piece of
             # lanelet ('task_spec'); the parameters of the other kind are not defined

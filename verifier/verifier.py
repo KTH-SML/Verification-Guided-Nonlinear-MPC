@@ -138,6 +138,7 @@ class Verifier:
 
         # ==== Long-horizon parameters ====
         self.LONG_WINDOW_SIZE = tuple(cfg['verifier']['long_window_size'])
+        self.LONG_WINDOW_AHEAD = cfg['verifier'].get('long_window_ahead') or 0.0   # m
         self.LONG_SET_SPACING = cfg['verifier']['long_set_spacing']
         self.LONG_TARGET_DEPTH = cfg['verifier']['long_target_depth']   # None for task_spec
         self.LONG_TARGET_Y = cfg['verifier']['long_target_y']   # (y_lo, y_hi) or None
@@ -199,7 +200,8 @@ class Verifier:
         log("Verifier", f"Window grid {'x'.join(map(str, n_full))} = {int(np.prod(n_full)):,} cells, "
                         f"dt = {self.TIMESTEP} s")
         log("Verifier", f"Long-horizon window {self.LONG_HORIZON} s, one every {self.LONG_SET_SPACING} s, "
-                        f"computed {self.LONG_DELAY} s ahead (background thread)")
+                        f"computed {self.LONG_DELAY} s ahead (background thread), "
+                        f"centred {self.LONG_WINDOW_AHEAD} m ahead of the vehicle")
         log("Verifier", f"Short-horizon window {self.SHORT_HORIZON} s, one every {self.SHORT_SET_SPACING} s, "
                         f"computed {self.SHORT_DELAY} s ahead")
         log("Verifier", f"Crop method: {self.SHORT_CROP_METHOD} (axes: {axes}, margin: {self.SHORT_CROP_MARGIN} cells)"
@@ -826,8 +828,9 @@ class Verifier:
 
     def place_window(self, state):
         """
-        Long-horizon window centred on `state` (any direction of travel), shifted to stay
-        inside the map: near the map edge the vehicle is off-centre.
+        Long-horizon window centred LONG_WINDOW_AHEAD metres ahead of `state`, along its yaw
+        (0: centred on the vehicle), shifted to stay inside the map: near the map edge the
+        centre moves.
 
         The window is snapped to a lattice anchored at (X0, Y0) with the window
         resolution, so the grid nodes of consecutive windows coincide.
@@ -843,8 +846,11 @@ class Verifier:
         nx, ny = self.impl_long.grid.shape[:2]
         W, H = self.LONG_WINDOW_SIZE
         dx, dy = W / (nx - 1), H / (ny - 1)   # exact (the jax grid spacings are float32)
-        x_lo, x_hi = place(float(state[0]) - W / 2, self.X0, self.X0 + self.XW, nx, dx)
-        y_lo, y_hi = place(float(state[1]) - H / 2, self.Y0, self.Y0 + self.YW, ny, dy)
+        yaw = float(state[2])
+        cx = float(state[0]) + self.LONG_WINDOW_AHEAD * np.cos(yaw)
+        cy = float(state[1]) + self.LONG_WINDOW_AHEAD * np.sin(yaw)
+        x_lo, x_hi = place(cx - W / 2, self.X0, self.X0 + self.XW, nx, dx)
+        y_lo, y_hi = place(cy - H / 2, self.Y0, self.Y0 + self.YW, ny, dy)
         return ((x_lo, x_hi), (y_lo, y_hi))
 
     def _move_window(self, impl, window):

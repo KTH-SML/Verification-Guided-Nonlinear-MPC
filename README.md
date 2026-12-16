@@ -163,7 +163,8 @@ Three scenarios are defined in `config.py`:
   the entry together with the vehicle (it has to give way), a slow car ahead on its exit
   lane, a lead car past the goal before it, and an oncoming car next to the goal lanelet.
   The long-horizon window (`LONG_WINDOW_SIZE`, 40 x 40 m: 2.2 M cells, about 0.8 GB per
-  long-horizon set) moves with the car; its target is the corridor lanelet in the window
+  long-horizon set) moves with the car, centred `LONG_WINDOW_AHEAD` (8 m) ahead of it along
+  its yaw, so the target is farther ahead; its target is the corridor lanelet in the window
   with the shortest time to the goal (each lanelet driven at the smaller of the vehicle's
   maximum speed and its speed limit, a lane change costs no time), only its last
   `LONG_TARGET_LENGTH` (2 m) inside the window, so every target has the same size; on the
