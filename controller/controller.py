@@ -439,12 +439,13 @@ class Controller:
         for k in range(self.N + 1):
             self.solver.set(k, "p", stage_params[k])
 
-        # 3) Warm-start from previous solution if available
+        # 3) Warm-start from the previous solution shifted by one step (x_pred is already
+        #    shifted, see _predict_states): u_k <- u_{k+1}^prev, last input repeated
         if self._sol['healthy']:
             for k in range(self.N + 1):
-                self.solver.set(k, "x", self._sol["x"][k])
+                self.solver.set(k, "x", x_pred[k])
             for k in range(self.N):
-                self.solver.set(k, "u", self._sol["u"][k])
+                self.solver.set(k, "u", self._sol["u"][min(k + 1, self.N - 1)])
 
         # 4) Solve OCP
         status = self.solver.solve()
@@ -485,9 +486,10 @@ class Controller:
         x_pred[0] = x0
 
         if self._sol['healthy']:
+            # Previous solution shifted by one step: x_k <- x_{k+1}^prev, last state repeated
             prev_x = self._sol['x']
             for k in range(1, self.N+1):
-                x_pred[k] = prev_x[min(k, self.N)]
+                x_pred[k] = prev_x[min(k + 1, self.N)]
         else:
             for k in range(self.N):
                 x = x_pred[k]
