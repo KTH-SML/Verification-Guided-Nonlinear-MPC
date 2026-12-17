@@ -424,8 +424,9 @@ class Verifier:
             out1 = np.asarray(TLT.construct(task_long).realize(self.impl_long))
 
             # ---- Time-to-reach map ----
+            # Kept over the full state (x, y, yaw, vel): its slope in vel is what makes the
+            # MPC accelerate from standstill
             ttr = self.time_to_reach(out1)
-            ttr = ttr.min(axis=(2, 3), keepdims=True) * np.ones_like(ttr)
             self._long_cache = (key, env, out1, ttr)
 
         # ==== Publish ====
@@ -439,6 +440,8 @@ class Verifier:
         os.makedirs(self.save_name, exist_ok=True)
         xy_path = os.path.join(self.save_name, f"long_{version}_xy.npy")
         np.save(xy_path, out1.min(axis=(3, 4)))
+        ttr_path = os.path.join(self.save_name, f"long_{version}_ttr.npy")
+        np.save(ttr_path, ttr.astype(np.float32))
 
         # ==== Timeline ====
         compute_end = tm.time()
@@ -447,6 +450,7 @@ class Verifier:
             info,
             reused=reused,
             xy_path=xy_path,
+            ttr_path=ttr_path,
             target=env['target_rect'],
             # task_spec map: grid nodes (x, y) of the window in the target (animation)
             target_mask=(env['target_lanelets'] or {}).get('mask'),

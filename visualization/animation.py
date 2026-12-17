@@ -640,40 +640,64 @@ class Animation:
  
         # ------------------------------------------------------------------
         # Panel 6: time-to-reach map of the MPC cost
-        #   The MPC minimises TTR(x, y) of a long-horizon window (verifier.time_to_reach,
-        #   min over yaw and vel): rebuilt here from the saved XY projection of that set,
-        #   long_<v>_xy.npy = min over (yaw, vel) of V, shape (nt, nx, ny):
-        #       TTR = (nt - 1 - last time index with V <= 0) * dt,   never inside: whole horizon
-        #   (min over yaw, vel of the time-to-reach = time-to-reach of the min over yaw, vel).
-        #   Arrows: -∇TTR at the predicted states with the MPC's own approximation (linear
-        #   interpolation, central differences of half a cell): where the cost pushes.
+        #   The MPC minimises TTR(x, y, yaw, vel) of a long-horizon window
+        #   (verifier.time_to_reach), saved as long_<v>_ttr.npy, shape (nx, ny, nyaw, nvel).
+        #   Drawn: the (x, y) slice at the vehicle's yaw and vel (linear interpolation, yaw
+        #   periodic, as the controller's _query_vf). Older runs without that file: TTR
+        #   rebuilt from the XY projection long_<v>_xy.npy (min over yaw, vel), as the MPC
+        #   used it then.
+        #   Arrows: -∇_xy TTR at the predicted states, each on the slice at its own yaw and
+        #   vel, with the MPC's own approximation (central differences of half a cell):
+        #   where the cost pushes. Title: slope along the heading and in vel at the vehicle.
         # ------------------------------------------------------------------
         ttr_cache = {}
         ctl_timeline = self.registry.get('controller.timeline', {}) or {}
         used_ttr = list(ctl_timeline.get('used_ttr', []))
+        n_yaw, n_vel = self.HJ_GRID_STP[2], self.HJ_GRID_STP[3]
+        yaw0, dyaw = self.HJ_GRID_MIN[2], (self.HJ_GRID_MAX[2] - self.HJ_GRID_MIN[2]) / n_yaw
+        vel_grid = np.linspace(self.HJ_GRID_MIN[3], self.HJ_GRID_MAX[3], n_vel)
+        dvel = vel_grid[1] - vel_grid[0]
 
         def _ttr_map(version):
-            """(x grid, y grid, TTR (nx, ny), horizon) of long-horizon set `version`, or None."""
+            """(x grid, y grid, TTR (nx, ny, nyaw, nvel), horizon) of long-horizon set
+            `version`, or None. Older runs: TTR (nx, ny, 1, 1) of the XY projection."""
             if version in ttr_cache:
                 return ttr_cache[version]
             g = next((g for g in (long_timeline or []) if g['version'] == version), None)
-            if g is None or 'xy_path' not in g:
+            if g is None or ('ttr_path' not in g and 'xy_path' not in g):
                 ttr_cache[version] = None
                 return None
-            Z = long_xy_cache.get(version)
-            if Z is None:
-                Z = long_xy_cache[version] = np.load(g['xy_path'])
-            inside = Z <= 0.0
-            nt = Z.shape[0]
-            last = nt - 1 - np.argmax(inside[::-1], axis=0)
-            ttr = (nt - 1 - last) * self.HJ_TIMESTEP
-            horizon = (nt - 1) * self.HJ_TIMESTEP
-            ttr = np.where(inside.any(axis=0), ttr, horizon)
+            horizon = self.config['verifier']['long_horizon']
+            if 'ttr_path' in g:
+                ttr = np.load(g['ttr_path']).astype(float)
+            else:
+                Z = long_xy_cache.get(version)
+                if Z is None:
+                    Z = long_xy_cache[version] = np.load(g['xy_path'])
+                inside = Z <= 0.0
+                nt = Z.shape[0]
+                last = nt - 1 - np.argmax(inside[::-1], axis=0)
+                ttr = (nt - 1 - last) * self.HJ_TIMESTEP
+                horizon = (nt - 1) * self.HJ_TIMESTEP
+                ttr = np.where(inside.any(axis=0), ttr, horizon)[:, :, None, None]
             gx, gy = _window_xy(g)
             ttr_cache[version] = (gx, gy, ttr, horizon)
             return ttr_cache[version]
 
-        def _plot_ttr_panel(ax, t, x, y, yaw, pred, frame):
+        def _ttr_slice(ttr, yaw, vel):
+            """(x, y) slice of TTR at (yaw, vel), as _query_vf: yaw periodic, vel clipped."""
+            if ttr.shape[2:] == (1, 1):
+                return ttr[:, :, 0, 0]
+            u = (self._wrap_yaw(yaw) - yaw0) / dyaw
+            i0 = int(np.floor(u))
+            a = u - i0
+            i0, i1 = i0 % n_yaw, (i0 + 1) % n_yaw
+            j0 = int(np.clip(np.floor((vel - vel_grid[0]) / dvel), 0, n_vel - 2))
+            b = float(np.clip((vel - vel_grid[j0]) / dvel, 0.0, 1.0))
+            return ((1 - a) * (1 - b) * ttr[:, :, i0, j0] + a * (1 - b) * ttr[:, :, i1, j0]
+                    + (1 - a) * b * ttr[:, :, i0, j0 + 1] + a * b * ttr[:, :, i1, j0 + 1])
+
+        def _plot_ttr_panel(ax, t, x, y, yaw, vel, pred, frame):
             if used_ttr:
                 version = used_ttr[min(frame, len(used_ttr) - 1)]
             else:   # older runs: the long-horizon set of the short-horizon set in use
@@ -682,7 +706,14 @@ class Animation:
             ax.set_title("Time-to-reach (MPC cost)")
             if data is None:
                 return
-            gx, gy, ttr, horizon = data
+            gx, gy, ttr4, horizon = data
+            full = ttr4.shape[2:] != (1, 1)
+
+            def f_at(yaw_, vel_):
+                return RegularGridInterpolator((gx, gy), _ttr_slice(ttr4, yaw_, vel_),
+                                               bounds_error=False, fill_value=None)
+
+            ttr = _ttr_slice(ttr4, yaw, vel)
             half = 1.0 * self.SCALE
             lx, ly = (x - half, x + half), (y - half, y + half)
             reach = np.ma.masked_where(ttr >= horizon - 1e-9, ttr)
@@ -700,19 +731,20 @@ class Animation:
                 ax.fill(*poly.T, fc="none", ec="white", lw=0.5, alpha=0.6, zorder=3)
             _draw_dynamic_obstacle(ax, t)
 
-            f = RegularGridInterpolator((gx, gy), ttr, bounds_error=False, fill_value=None)
             ex, ey = (gx[1] - gx[0]) / 2, (gy[1] - gy[0]) / 2
 
-            def grad(px, py):
+            def grad(f, px, py):
                 return np.array([(f([[px + ex, py]]) - f([[px - ex, py]]))[0] / (2 * ex),
                                  (f([[px, py + ey]]) - f([[px, py - ey]]))[0] / (2 * ey)])
 
+            f = f_at(yaw, vel)
             ax.plot(x, y, "ro", markersize=8, zorder=7, label="current")
             if pred is not None and len(pred) > 0:
                 ax.plot(pred[:, 0], pred[:, 1], color="orange", linestyle="--",
                         linewidth=1.5, zorder=6, label="prediction")
                 for k in range(len(pred)):
-                    gk = grad(pred[k, 0], pred[k, 1])
+                    fk = f_at(pred[k, 2], pred[k, 3]) if full else f
+                    gk = grad(fk, pred[k, 0], pred[k, 1])
                     n = np.linalg.norm(gk)
                     if n < 1e-9:
                         continue
@@ -721,9 +753,16 @@ class Animation:
                                 xytext=(pred[k, 0], pred[k, 1]), zorder=8,
                                 arrowprops=dict(arrowstyle="-|>", color="cyan", lw=1.3))
             # slope of the cost along the heading: < 0 = driving on lowers the cost
-            slope = grad(x, y) @ np.array([np.cos(yaw), np.sin(yaw)])
-            ax.set_title(f"Time-to-reach v{version} (MPC cost): {float(f([[x, y]])[0]):.2f} s\n"
-                         f"slope ahead {slope:+.2f} s/m (< 0: going on pays)", fontsize=10)
+            slope = grad(f, x, y) @ np.array([np.cos(yaw), np.sin(yaw)])
+            title = (f"Time-to-reach v{version} (MPC cost): {float(f([[x, y]])[0]):.2f} s"
+                     f"  (yaw {np.degrees(yaw):+.0f}°, vel {vel:.1f} m/s)\n"
+                     f"slope ahead {slope:+.2f} s/m")
+            if full:
+                # slope in vel, as the controller (half a cell, vel clipped at the grid edge)
+                ev = dvel / 2
+                g_vel = (f_at(yaw, vel + ev)([[x, y]])[0] - f_at(yaw, vel - ev)([[x, y]])[0]) / (2 * ev)
+                title += f", in vel {g_vel:+.2f} s/(m/s)"
+            ax.set_title(title + "  (< 0: pays)", fontsize=10)
             ax.set_xlim(lx)
             ax.set_ylim(ly)
             ax.set_aspect("equal", adjustable="box")
@@ -836,7 +875,7 @@ class Animation:
             # ----------------------------------------------------------------
             # 6) Time-to-reach map of the MPC cost
             # ----------------------------------------------------------------
-            _plot_ttr_panel(ax6, t, x, y, yaw, pred, frame_idx)
+            _plot_ttr_panel(ax6, t, x, y, yaw, vel, pred, frame_idx)
  
             fig.tight_layout()
  
