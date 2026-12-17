@@ -888,15 +888,26 @@ class Verifier:
         is LONG_HORIZON - t_g, and the sets grow backward in time. The last time index
         where a state is inside the set gives its minimum time-to-go (same idea as
         the old crop_to_t_max, applied to the whole grid at once).
+        Sub-step: between that index (V <= 0) and the next one (V > 0, a smaller budget) the
+        time-to-go is where the straight line through the two values of V crosses zero, so
+        the map is continuous instead of a staircase of HJ time steps.
         States that never reach the goal (e.g. inside obstacles) get the full horizon.
         """
         vals = np.asarray(out1)
         time_grid = np.array(self.impl.timeline)
+        nt = vals.shape[0]
 
         inside = vals <= 0.0
-        last_idx = vals.shape[0] - 1 - np.argmax(inside[::-1], axis=0)
+        last_idx = nt - 1 - np.argmax(inside[::-1], axis=0)
+        next_idx = np.minimum(last_idx + 1, nt - 1)   # last_idx = nt - 1: in the target, TTR 0
 
-        ttr = time_grid[-1] - time_grid[last_idx]
+        v_in = np.take_along_axis(vals, last_idx[None], axis=0)[0]     # <= 0
+        v_out = np.take_along_axis(vals, next_idx[None], axis=0)[0]    # > 0
+        with np.errstate(invalid='ignore', divide='ignore'):
+            frac = np.where(next_idx > last_idx, v_in / (v_in - v_out), 0.0)
+        t_zero = time_grid[last_idx] + frac * (time_grid[next_idx] - time_grid[last_idx])
+
+        ttr = time_grid[-1] - t_zero
         ttr[~inside.any(axis=0)] = time_grid[-1] - time_grid[0]
         return ttr
 
