@@ -144,6 +144,8 @@ class Verifier:
         self.LONG_TARGET_Y = cfg['verifier']['long_target_y']   # (y_lo, y_hi) or None
         self.LONG_TARGET_LENGTH = cfg['verifier']['long_target_length']
         self.HEADING_LIMIT = cfg['verifier'].get('heading_limit')      # rad, task_spec only
+        self.LONG_TARGET_STOP = cfg['verifier'].get('long_target_stop', False)   # task_spec only
+        self.LONG_TARGET_HEADING = cfg['verifier'].get('long_target_heading')    # rad, task_spec only
         self.LONG_REUSE = cfg['verifier']['long_reuse']
         self._long_cache = None
         self.window = None
@@ -970,7 +972,9 @@ class Verifier:
             static obstacle covers that band, the band uses the whole window height.
             With a task_spec map, the target is always the corridor lanelets in the window
             with the shortest time to the goal, only the last LONG_TARGET_LENGTH metres of
-            them inside the window (see _step_target): stopped on a goal lanelet.
+            them inside the window (see _step_target): stopped on a goal lanelet, and on
+            every target lanelet if LONG_TARGET_STOP; if LONG_TARGET_HEADING is set, with the
+            heading within +-LONG_TARGET_HEADING of the driving direction of the target lanelet.
         """
         # ==== Window box ====
         (x_lo, x_hi), (y_lo, y_hi) = window
@@ -1008,14 +1012,20 @@ class Verifier:
             # ---- task_spec map: lanelets ----
             # task_spec map: the corridor lanelets in the window with the shortest time to the
             # goal, only their last LONG_TARGET_LENGTH metres inside the window. Goal lanelets:
-            # stopped; otherwise an intermediate target, any speed.
+            # stopped; an intermediate target too if LONG_TARGET_STOP, otherwise any speed.
             ttg, target_is_goal, pieces, target_rect, target_mask = self._step_target(window)
             target_loc = Inter(ImplicitSet(lambda impl: np.min([lanelet_piece_value(
                 impl.axis_vec('x'), impl.axis_vec('y'), l['polygon'], l['centre'], s0, s1)
                 for l, s0, s1 in pieces], axis=0)), safe_region)
-            if target_is_goal:
+            if target_is_goal or self.LONG_TARGET_STOP:
                 # (vel <= 1e-3 keeps only the vel = 0 grid nodes)
                 target_loc = Inter(target_loc, BoundedSet(vel=(..., 1e-3)))
+            if self.LONG_TARGET_HEADING is not None:
+                # aligned with the target lanelets (not with any lanelet the rear axle is on)
+                target_lanes = [l for l, _, _ in pieces]
+                target_loc = Inter(target_loc, ImplicitSet(lambda impl: heading_value(
+                    impl.axis_vec('x'), impl.axis_vec('y'), impl.axis_vec('yaw'),
+                    target_lanes, self.LONG_TARGET_HEADING)))
             target_lanelets = dict(time=ttg, pieces=[(l['id'], s0, s1) for l, s0, s1 in pieces],
                                    mask=target_mask)
         elif target_is_goal:

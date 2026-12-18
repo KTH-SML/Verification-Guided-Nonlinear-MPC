@@ -1,5 +1,5 @@
 import os
-from math import ceil, pi
+from math import ceil, pi, radians
 
 from verifier.corridor import lanelet_road_user, load_task_spec, route_length
 
@@ -60,6 +60,9 @@ if SCENARIO not in SCENARIOS:
 #   LONG_TARGET_LENGTH   task_spec target: last metres of the lanelets closest to the goal (m)
 #   HEADING_LIMIT        task_spec: |yaw - lane direction| < HEADING_LIMIT in the safe region
 #                        (rad; None: no constraint)
+#   LONG_TARGET_STOP     task_spec: every target is reached stopped, not only the goal
+#   LONG_TARGET_HEADING  task_spec: |yaw - direction of the target lanelet| < this in the target
+#                        (rad; None: any heading)
 #   LONG_REUSE           reuse the previous set when the window has not moved
 #   (once GOAL is inside the window, it is the target)
 #
@@ -313,6 +316,12 @@ elif SCENARIO == 'task_spec':
     LONG_DELAY         = 2.6    # s
     LONG_TARGET_LENGTH = 2.0    # m of lanelet: same target size on every lanelet
     HEADING_LIMIT      = pi / 2 # rad: never more than 90 deg from the lane (edge excluded)
+    # Intermediate targets as the goal: stopped, aligned with the lane. The long-horizon set
+    # then only holds states that can still stop before the end of the window, and the vehicle
+    # slows down towards it over the whole long horizon, instead of finding out within a
+    # short-horizon window (a jump of V at a switch).
+    LONG_TARGET_STOP    = True
+    LONG_TARGET_HEADING = radians(25)   # rad, at least 2 yaw cells on each side
     LONG_REUSE         = True
 
     # Mission: the whole route (the horizon above is for one window), HORIZON_FACTOR times
@@ -442,6 +451,8 @@ def run(registry):
             long_target_y      = globals().get('LONG_TARGET_Y'),
             long_target_length = globals().get('LONG_TARGET_LENGTH'),
             heading_limit      = globals().get('HEADING_LIMIT'),
+            long_target_stop    = globals().get('LONG_TARGET_STOP', False),
+            long_target_heading = globals().get('LONG_TARGET_HEADING'),
         ),
         # MPC
         controller = dict(
