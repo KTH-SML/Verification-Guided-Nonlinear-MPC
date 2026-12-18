@@ -14,10 +14,16 @@ Panels (shared time axis, vertical lines: set switches):
     4. steering angle (from the yaw rate of the trajectory)
     5. distance from the rear axle to the centre of every road user (closest ones)
 
+Snapshots (one figure per selected switch, <out>_jump_t<time>.png): the old and the new set
+side by side at the same time, their zero level at the vehicle's yaw and speed, the vehicle and
+the MPC prediction, and the road users: grey where they are until the end of the old window
+(what the old set could see), orange where they are only in the extra time the new set sees.
+Selected: the switches where V crosses -margin or jumps by more than --snap-jump, and --at.
+
 Reads results/run_data.pkl and the full sets in sets/data_<n>.npy, which the next run
 deletes: run it right after the run.
 
-    python3 plots/plot_braking.py [run_data.pkl] [-o figure.png]
+    python3 plots/plot_braking.py [run_data.pkl] [-o figure.png] [--snap-jump 0.3] [--at 10.0 17.7]
 """
 import argparse
 import os
@@ -28,7 +34,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from verifier.obstacles import obstacle_polygons   # noqa: E402
+from verifier.obstacles import footprint_corners, obstacle_polygons, static_polygon   # noqa: E402
 
 
 def set_grids(cfg, entry, vf_shape):
@@ -71,11 +77,86 @@ def interp(vf, grids, pts):
     return out
 
 
+def _map_layer(ax, cfg, spec):
+    """Lanelets (task_spec) or static obstacles."""
+    if spec is not None:
+        for l in spec['lanelets']:
+            ax.fill(*np.asarray(l['polygon']).T, fc='#f2f2f2', ec='0.6', lw=0.5, zorder=0)
+    for o in cfg.get('obstacles', []):
+        ax.fill(*static_polygon(o).T, fc='0.4', zorder=1)
+
+
+def snapshot(d, cfg, sets, state, pred, t, old, new, v_old, v_new, margin, out, half=22.0, sample=0.2):
+    """Old and new short-horizon set at the same time t (see the module docstring)."""
+    spec = None
+    if cfg.get('task_spec') and os.path.exists(cfg['task_spec']):
+        from verifier.corridor import load_task_spec
+        spec = load_task_spec(cfg['task_spec'])
+    x, y, yaw, vel = state[1:5]
+    half = min(half, 0.6 * max(cfg['XW'], cfg['YW']))      # small maps: the whole map
+    t_end = {s: sets[s]['interval'][1] for s in (old, new)}
+    corners = footprint_corners(cfg.get('vehicle'))
+    fig, axes = plt.subplots(1, 2, figsize=(16, 8))
+    for ax, s, v in zip(axes, (old, new), (v_old, v_new)):
+        e = sets[s]
+        _map_layer(ax, cfg, spec)
+        # zero level of the set at the vehicle's yaw and speed
+        vf = np.load(e['path'], mmap_mode='r')
+        grids = set_grids(cfg, e, vf.shape)
+        gx, gy = grids[1], grids[2]
+        X, Y = np.meshgrid(gx, gy, indexing='ij')
+        pts = np.column_stack([np.full(X.size, t), X.ravel(), Y.ravel(),
+                               np.full(X.size, yaw), np.full(X.size, vel)])
+        V = interp(vf, grids, pts).reshape(X.shape)
+        ax.contourf(gx, gy, V.T, levels=[V.min() - 1, 0.0], colors=['#a1d99b'], alpha=0.6, zorder=2)
+        ax.contour(gx, gy, V.T, levels=[-margin], colors=['#238b45'], linestyles='--', linewidths=1, zorder=3)
+        ax.contour(gx, gy, V.T, levels=[0.0], colors=['#238b45'], linewidths=1.5, zorder=3)
+        # long-horizon window of the set
+        g = next((g for g in d.get('long_timeline', []) if g['version'] == e.get('long_version')), None)
+        if g is not None:
+            (wx0, wx1), (wy0, wy1) = g['window']
+            ax.plot([wx0, wx1, wx1, wx0, wx0], [wy0, wy0, wy1, wy1, wy0], 'm-.', lw=1, zorder=3)
+        # road users: until the end of the old window (grey), only in the new one (orange)
+        for u in cfg.get('dynamic_obstacles', []):
+            for ts, colour in ((np.arange(t, t_end[old] + 1e-9, sample), '0.45'),
+                               (np.arange(t_end[old] + sample, t_end[new] + 1e-9, sample), '#fd8d3c')):
+                for tk in ts:
+                    for poly in obstacle_polygons(tk, u):
+                        ax.fill(*poly.T, fc=colour, ec='none', alpha=0.25, zorder=4)
+            for poly in obstacle_polygons(t, u):
+                ax.fill(*poly.T, fc='none', ec='k', lw=1.2, zorder=5)
+                ax.text(*poly.mean(axis=0), u.get('name', ''), fontsize=7, zorder=6, clip_on=True)
+        # vehicle and MPC prediction
+        if corners is not None:
+            c, s_ = np.cos(yaw), np.sin(yaw)
+            ax.fill(*(corners @ np.array([[c, s_], [-s_, c]]) + [x, y]).T, fc='#3182bd', ec='k', zorder=7)
+        ax.plot(pred[:, 0], pred[:, 1], 'o-', color='#08519c', ms=3, lw=1, zorder=8)
+        ax.plot(x, y, 'r*', ms=10, zorder=9)
+        ax.set_xlim(x - half, x + half)
+        ax.set_ylim(y - half, y + half)
+        ax.set_aspect('equal')
+        ax.grid(alpha=0.3)
+        ax.set_title(f'{"OLD" if s == old else "NEW"} set s{s}: window [{e["interval"][0]:.1f}, '
+                     f'{e["interval"][1]:.1f}] s, long v{e.get("long_version")}\n'
+                     f'V at the vehicle = {v:+.2f}  (green: V <= 0 at yaw {np.degrees(yaw):.0f} deg, '
+                     f'{vel:.1f} m/s; dashed: -margin)', fontsize=10)
+    fig.suptitle(f't = {t:.2f} s. Road users: grey = until the end of the old window '
+                 f'({t_end[old]:.1f} s), orange = only up to the end of the new one ({t_end[new]:.1f} s), '
+                 f'outline = now. Blue: vehicle and MPC prediction.', fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.savefig(out, dpi=100)
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('run', nargs='?', default='results/run_data.pkl')
     ap.add_argument('-o', '--out', default='results/braking.png')
     ap.add_argument('--users', type=int, default=3, help='road users shown in panel 5')
+    ap.add_argument('--snap-jump', type=float, default=0.3,
+                    help='snapshot of the switches where V jumps by more than this')
+    ap.add_argument('--at', type=float, nargs='*', default=[],
+                    help='snapshot of the switches closest to these times (s)')
     args = ap.parse_args()
 
     d = pickle.load(open(args.run, 'rb'))
@@ -124,7 +205,8 @@ def main():
 
     # ---- set switches: V of the old and the new set at the same state ----
     switches = [i for i in range(1, n) if used[i] != used[i - 1]]
-    print(f'{"t (s)":>7} {"set":>9} {"V old":>8} {"V new":>8} {"jump":>8} {"lookahead old (s)":>18}')
+    print(f'{"t (s)":>7} {"set":>9} {"long":>7} {"V old":>8} {"V new":>8} {"jump":>8} {"lookahead old (s)":>18}')
+    jumps = []                                    # (step, old set, new set, V old)
     for i in switches:
         old, new = used[i - 1], used[i]
         if old not in v_all or new not in v_all:
@@ -132,9 +214,13 @@ def main():
         to, vo = v_all[old]
         j = np.flatnonzero(np.isclose(to, t[i]))
         v_old = vo[j[0]] if j.size else np.nan
-        flag = '  <-- crosses -margin' if v_old <= -margin < v_used[i] else ''
-        print(f'{t[i]:7.2f} {old:>4}->{new:<4} {v_old:+8.3f} {v_used[i]:+8.3f} {v_used[i] - v_old:+8.3f} '
+        crosses = v_old <= -margin < v_used[i]
+        flag = '  <-- crosses -margin' if crosses else ''
+        lv = f'{sets[old].get("long_version", "?")}->{sets[new].get("long_version", "?")}'
+        print(f'{t[i]:7.2f} {old:>4}->{new:<4} {lv:>7} {v_old:+8.3f} {v_used[i]:+8.3f} {v_used[i] - v_old:+8.3f} '
               f'{sets[old]["interval"][1] - t[i]:18.2f}{flag}')
+        if crosses or v_used[i] - v_old > args.snap_jump or any(abs(t[i] - a) < 0.6 for a in args.at):
+            jumps.append((i, old, new, v_old))
 
     # ---- controls from the trajectory ----
     vel = path[:, 4]
@@ -204,6 +290,12 @@ def main():
     os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
     fig.savefig(args.out, dpi=110)
     print(f'figure -> {args.out}')
+    plt.close(fig)
+
+    for i, old, new, v_old in jumps:
+        out = f'{os.path.splitext(args.out)[0]}_jump_t{t[i]:.1f}.png'
+        snapshot(d, cfg, sets, path[i], pred[i], t[i], old, new, v_old, v_used[i], margin, out)
+        print(f'snapshot -> {out}')
 
 
 if __name__ == '__main__':
